@@ -23,6 +23,8 @@ services:
     volumes:
       - budget_data:/data
     restart: unless-stopped
+    labels:
+      dev.dozzle.url: https://budget.rowsymedia.ca/
 
 volumes:
   budget_data:
