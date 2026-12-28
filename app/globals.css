@@ -11,6 +11,15 @@
   --danger: #ab352b;
   --highlight: #d97451;
   --middle: #977f74;
+  --glass: rgb(255 252 249 / 58%);
+  --glint: #ffffffec;
+  --edge: #ffffff66;
+  --shade: #65311220;
+  --rim: #5f250f12;
+  --selection: #ae52211c;
+  --fog: #ffffff48;
+  --shine: #ffffff40;
+  --dim: #47261520;
   --bottom: env(safe-area-inset-bottom, 0px);
   --top: env(safe-area-inset-top, 0px);
   --pad: max(20px, env(safe-area-inset-left), env(safe-area-inset-right));
@@ -31,6 +40,15 @@
   --danger: #ff998e;
   --highlight: #de7753;
   --middle: #896e63;
+  --glass: rgb(45 38 35 / 62%);
+  --glint: #ffffff61;
+  --edge: #ffffff17;
+  --shade: #05010072;
+  --rim: #ffffff09;
+  --selection: #ffa8792b;
+  --fog: #ffffff0b;
+  --shine: #ffffff08;
+  --dim: #0006;
 }
 body {
   font-size: 1.0625rem;
@@ -123,7 +141,7 @@ p {
 }
 .primary,
 .secondary {
-  border-radius: 16px;
+  border-radius: 60px;
   min-height: 50px;
   padding: 10px 16px;
   font-size: 1rem;
@@ -134,8 +152,25 @@ p {
   background: var(--ink);
   color: var(--bg);
 }
-.secondary {
-  background: var(--soft);
+/* Keep the budget itself flat. Only floating controls and sheets blur their backdrop. */
+nav,
+.plan,
+.avatar,
+dialog form,
+.secondary,
+.segments button[aria-pressed="true"] {
+  background:
+    linear-gradient(125deg, var(--fog), transparent 40%, transparent 65%, var(--shine)),
+    var(--glass);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  backdrop-filter: blur(18px) saturate(155%);
+  box-shadow:
+    0 0 0 0.6px var(--rim),
+    0 3px 8px -3px var(--shade),
+    0 10px 30px -6px var(--shade),
+    inset 0 1.3px 1.3px var(--glint),
+    inset 1px 0 1px var(--edge),
+    inset -1px -1px 1.5px var(--edge);
 }
 .primary svg,
 .secondary svg {
@@ -210,8 +245,13 @@ nav {
 .top {
   justify-content: space-between;
   min-height: 52px;
+  margin-top: 6px;
+  gap: 10px;
 }
 .plan {
+  padding: 0 16px;
+  border-radius: 60px;
+  font-size: 1rem;
   font-weight: 600;
   min-width: 0;
   gap: 5px;
@@ -226,38 +266,64 @@ nav {
 }
 .avatar {
   width: 44px;
-  margin-right: -8px;
+  border-radius: 50%;
   flex: none;
 }
 .avatar svg {
-  width: 30px;
+  width: 27px;
   height: 30px;
   stroke-width: 1.55;
 }
+@media (width < 960px) {
+  .shell::after {
+    content: "";
+    position: fixed;
+    z-index: 1;
+    pointer-events: none;
+    inset: auto 0 0;
+    height: calc(114px + var(--bottom));
+    background: linear-gradient(
+      transparent,
+      color-mix(in srgb, var(--bg) 12%, transparent) 30%,
+      color-mix(in srgb, var(--bg) 82%, transparent) 100%
+    );
+  }
+  html {
+    scroll-padding-bottom: calc(100px + var(--bottom));
+  }
+}
 nav {
   position: fixed;
-  inset: auto 0 0;
-  padding: 6px var(--pad) calc(6px + var(--bottom));
-  background: var(--sheet);
-  border-top: 1px solid var(--line);
+  inset: auto max(17px, env(safe-area-inset-right)) calc(var(--bottom) + 16px)
+    max(17px, env(safe-area-inset-left));
+  max-width: 620px;
+  margin-inline: auto;
+  padding: 5px;
+  border-radius: 44px;
+  isolation: isolate;
   z-index: 2;
 }
 nav button {
   flex: 1;
   flex-direction: column;
-  gap: 3px;
-  font-size: 0.76rem;
-  min-height: 52px;
-  color: var(--muted);
+  gap: 1px;
+  font-size: 0.75rem;
+  min-height: 56px;
+  border-radius: 35px;
+  color: var(--ink);
   font-weight: 500;
 }
 nav button[aria-current] {
-  color: var(--ink);
-  font-weight: 700;
+  color: var(--accent);
+  background: var(--selection);
+  font-weight: 650;
 }
 nav button[aria-current] svg {
-  fill: var(--highlight);
-  stroke: var(--ink);
+  fill: currentColor;
+}
+nav button[data-tab="list"][aria-current] svg {
+  fill: var(--selection);
+  stroke-width: 2.2;
 }
 .save {
   position: absolute;
@@ -481,11 +547,15 @@ dialog {
 }
 dialog[open] {
   display: flex;
+  padding: 10px max(10px, env(safe-area-inset-right)) calc(10px + var(--bottom))
+    max(10px, env(safe-area-inset-left));
   justify-content: center;
   align-items: flex-end;
 }
 dialog::backdrop {
-  background: #080b0966;
+  background: var(--dim);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
 }
 dialog form {
   width: 100%;
@@ -493,8 +563,10 @@ dialog form {
   max-height: calc(100% - var(--top) - 12px);
   display: flex;
   flex-direction: column;
-  background: var(--sheet);
-  border-radius: 26px 26px 0 0;
+  background-color: color-mix(in srgb, var(--sheet) 70%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(160%);
+  border-radius: 34px;
   overflow: hidden;
   animation: slide 0.2s ease-out;
 }
@@ -509,8 +581,7 @@ dialog header {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 6px;
-  padding: 8px var(--pad);
-  border-bottom: 1px solid var(--line);
+  padding: 14px 18px 2px;
 }
 dialog header h2 {
   margin: 0;
@@ -520,11 +591,21 @@ dialog header h2 {
 }
 dialog header button {
   justify-self: start;
-  font-size: 1rem;
+  padding: 0 12px;
+  background: var(--soft);
+  border-radius: 32px;
+  font-size: 0.9375rem;
   font-weight: 450;
+}
+dialog header button:first-child {
+  margin-left: -6px;
 }
 dialog header button:last-child {
   justify-self: end;
+  background: var(--accent);
+  color: var(--bg);
+  margin-right: -6px;
+  padding: 0 16px;
   font-weight: 650;
 }
 .sheet-body,
@@ -534,7 +615,7 @@ dialog header button:last-child {
   gap: 20px;
 }
 .sheet-body {
-  padding: 24px var(--pad) calc(28px + var(--bottom));
+  padding: 18px 20px 24px;
   overflow: auto;
   overscroll-behavior: contain;
   scroll-padding: 24px;
@@ -552,7 +633,7 @@ select,
   display: flex;
   align-items: center;
   gap: 6px;
-  background: var(--soft);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
   color: var(--ink);
   font-size: 1.0625rem;
   font-weight: 450;
@@ -564,6 +645,7 @@ select,
   margin-top: 8px;
 }
 .input input:not([type="checkbox"]) {
+  background: none;
   margin: 0;
   padding: 0;
   min-height: 30px;
@@ -611,7 +693,6 @@ summary {
   color: var(--muted);
 }
 .segments button[aria-pressed="true"] {
-  background: var(--sheet);
   border-radius: 12px;
   color: var(--ink);
 }
@@ -636,6 +717,16 @@ summary {
   }
 }
 @media (max-width: 370px) {
+  dialog header {
+    padding-inline: 14px;
+  }
+  dialog header button,
+  dialog header button:last-child {
+    padding-inline: 9px;
+  }
+  .sheet-body {
+    padding-inline: 16px;
+  }
   :root {
     --pad: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
   }
@@ -678,6 +769,9 @@ summary {
   }
   nav {
     inset: 0 auto 0 max(0px, calc(50vw - 565px));
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     width: 210px;
     flex-direction: column;
     align-items: stretch;
@@ -699,13 +793,33 @@ summary {
     gap: 14px;
     border-radius: 14px;
   }
-  nav button[aria-current],
-  nav button:hover {
+  nav button:hover:not([aria-current]) {
     background: var(--soft);
   }
   .row:hover,
   .plan-row:hover {
     color: var(--accent);
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  :root[data-theme="dark"] {
+    --glass: var(--sheet);
+  }
+  dialog form {
+    background-color: var(--sheet);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme="dark"] {
+    --glass: var(--sheet);
+  }
+  dialog form {
+    background-color: var(--sheet);
+  }
+  dialog::backdrop {
+    background: #0006;
   }
 }
 @media (min-width: 1220px) {

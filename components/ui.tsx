@@ -177,6 +177,7 @@ export function Shell({
         {(["home", "list", "plans"] as const).map((name, i) => (
           <button
             key={name}
+            data-tab={name}
             aria-current={tab === name ? "page" : undefined}
             onClick={() => {
               if (tab !== name) go(name);
