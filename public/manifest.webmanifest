@@ -1,10 +1,31 @@
 {
-  "name": "Budget Tool",
+  "name": "Budget",
   "short_name": "Budget",
-  "description": "Self-hosted personal budgeting app",
+  "description": "Your monthly budget planner",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#0f766e"
+  "background_color": "#fcf8f4",
+  "theme_color": "#fcf8f4",
+  "icons": [
+    {
+      "src": "/budget-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/budget-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/budget-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
 }

@@ -12,15 +12,19 @@ async function BudgetContent() {
     redirect("/");
   }
 
-  return (
-    <BudgetApp username={user.username} />
-  );
+  return <BudgetApp username={user.username} />;
 }
 
 export default function BudgetPage() {
   return (
-    <main className="mx-auto min-h-screen w-full max-w-[1600px] px-4 py-5 sm:px-6 md:py-8 lg:px-8">
-      <Suspense fallback={<p role="status" className="text-sm text-forest-600">Loading budget...</p>}>
+    <main>
+      <Suspense
+        fallback={
+          <p role="status" className="loading">
+            Loading budget...
+          </p>
+        }
+      >
         <BudgetContent />
       </Suspense>
     </main>

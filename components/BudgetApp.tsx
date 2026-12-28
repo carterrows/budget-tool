@@ -1,1857 +1,331 @@
 "use client";
+import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { calculateTotals, toMonthlyAmount } from "@/lib/budget-state";
+import { expenseRows } from "@/lib/editor";
+import type { BudgetState } from "@/lib/types";
+import BudgetEditor, { Stat, type Editor } from "./BudgetEditor";
+import { Shell, Sheet, Icon, buckets, cad, fields, routes, type IconName, type Tab } from "./ui";
+import { useBudget } from "./useBudget";
 
-import {
-  type FocusEvent,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState
-} from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { createPortal } from "react-dom";
-import ThemeToggle from "@/components/ThemeToggle";
-import {
-  DEFAULT_STATE,
-  MAX_BONUS_AMOUNT,
-  MAX_BONUS_PERCENT,
-  MAX_EXPENSE,
-  MAX_INVESTMENT,
-  MAX_YEARLY_SALARY,
-  calculateTotals,
-  sanitizeBudgetState
-} from "@/lib/budget-state";
-import { calculateOntarioNetIncomeFromInput } from "@/lib/tax";
-import type { BonusType, BudgetFrequency, BudgetState, InvestmentState } from "@/lib/types";
+type Totals = ReturnType<typeof calculateTotals>;
+const percent = (n: number, total: number) => (total ? ((n * 100) / total).toFixed(1) + "%" : "—");
 
-type Action =
-  | { type: "replace"; state: BudgetState }
-  | { type: "set-yearly-salary"; amount: number }
-  | { type: "set-bonus-type"; bonusType: BonusType }
-  | { type: "set-bonus-value"; amount: number }
-  | { type: "set-rrsp-income-2025"; amount: number }
-  | { type: "add-expense" }
-  | { type: "remove-expense"; index: number }
-  | { type: "set-expense-name"; index: number; name: string }
-  | { type: "set-expense-amount"; index: number; amount: number }
-  | { type: "set-expense-frequency"; index: number; frequency: BudgetFrequency }
-  | {
-      type: "set-investment-frequency";
-      field: keyof InvestmentState;
-      frequency: BudgetFrequency;
-    }
-  | {
-      type: "set-investment";
-      field: keyof InvestmentState;
-      amount: number;
-    };
+function Allocation({ totals }: { totals: Totals }) {
+  const {
+    monthlyIncome: income,
+    totalExpenses: expenses,
+    totalInvestments: investments,
+    leftover,
+  } = totals;
+  const amounts = [expenses, investments, Math.max(0, leftover)];
+  const names = ["Expenses", "Investments", "Left over"];
+  const total = Math.max(income, expenses + investments);
+  return (
+    <div className="allocation">
+      <div className="strip" aria-hidden="true">
+        {amounts.map((value, i) =>
+          value > 0 ? <span className={"tone" + i} key={i} style={{ flex: value }} /> : null,
+        )}
+        {leftover < 0 && <i style={{ left: percent(income, total) }} />}
+      </div>
+      <div className="legend">
+        {names.map((name, i) =>
+          leftover < 0 && i === 2 ? null : (
+            <div key={i}>
+              <span>
+                <i className={"tone" + i} />
+                {name}
+              </span>
+              <b>{percent(amounts[i], income)}</b>
+              <span className="sr-only">{cad(amounts[i])} per month</span>
+            </div>
+          ),
+        )}
+      </div>
+      {leftover < 0 && (
+        <small>Expenses and investments exceed take-home pay. The line marks your income.</small>
+      )}
+    </div>
+  );
+}
 
-type SaveStatus = "idle" | "saving" | "saved" | "error";
-type ViewMode = "list" | "edit";
-const EXPENSES_PREVIEW_COUNT = 4;
-
-const cad = new Intl.NumberFormat("en-CA", {
-  style: "currency",
-  currency: "CAD",
-  maximumFractionDigits: 2
-});
-
-const EXPENSE_CHART_COLORS = [
-  "#235f46",
-  "#2f7a58",
-  "#42916d",
-  "#5aa683",
-  "#76b99a",
-  "#91c9ae",
-  "#abc9a0",
-  "#c7cf9c",
-  "#dac58d",
-  "#dca97f"
-];
-
-const TFSA_2026_LIMIT = 7000;
-const FHSA_2026_LIMIT = 8000;
-const RRSP_2026_CAP = 33810;
-const MODAL_OVERLAY_CLASS =
-  "fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center overflow-y-auto overscroll-contain bg-black/60 px-3 py-4 backdrop-blur-md sm:px-4 sm:py-6 md:px-6 md:py-8";
-const MODAL_PANEL_CLASS =
-  "card w-full max-w-3xl max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:p-6 md:max-h-[calc(100dvh-4rem)] md:p-8";
-
-const toNumber = (value: string) => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
-
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(Math.max(value, min), max);
-
-const normalizeMoney = (value: number, max: number) =>
-  Math.round(clamp(value, 0, max) * 100) / 100;
-
-const toMonthlyEquivalent = (amount: number, frequency: BudgetFrequency) =>
-  frequency === "bi-weekly" ? (amount * 26) / 12 : amount;
-
-const toYearlyEquivalent = (amount: number, frequency: BudgetFrequency) =>
-  frequency === "bi-weekly" ? amount * 26 : amount * 12;
-
-const selectInputValueOnFocus = (event: FocusEvent<HTMLInputElement>) => {
-  const currentValue = toNumber(event.currentTarget.value);
-  if (currentValue === 0) {
-    event.currentTarget.select();
-  }
-};
-
-const reducer = (state: BudgetState, action: Action): BudgetState => {
-  switch (action.type) {
-    case "replace":
-      return sanitizeBudgetState(action.state);
-    case "set-yearly-salary":
-      return {
-        ...state,
-        yearlySalary: normalizeMoney(action.amount, MAX_YEARLY_SALARY)
-      };
-    case "set-bonus-type":
-      const nextBonusValue =
-        action.bonusType === "amount"
-          ? normalizeMoney(state.bonusValue, MAX_BONUS_AMOUNT)
-          : action.bonusType === "percentage"
-            ? normalizeMoney(state.bonusValue, MAX_BONUS_PERCENT)
-            : 0;
-      return {
-        ...state,
-        bonusType: action.bonusType,
-        bonusValue: nextBonusValue
-      };
-    case "set-bonus-value":
-      return {
-        ...state,
-        bonusValue:
-          state.bonusType === "amount"
-            ? normalizeMoney(action.amount, MAX_BONUS_AMOUNT)
-            : state.bonusType === "percentage"
-              ? normalizeMoney(action.amount, MAX_BONUS_PERCENT)
-              : 0
-      };
-    case "set-rrsp-income-2025":
-      return {
-        ...state,
-        rrspIncome2025: normalizeMoney(action.amount, MAX_YEARLY_SALARY)
-      };
-    case "set-investment-frequency":
-      return {
-        ...state,
-        frequencies: {
-          ...state.frequencies,
-          investments: {
-            ...state.frequencies.investments,
-            [action.field]: action.frequency
-          }
-        }
-      };
-    case "add-expense":
-      return {
-        ...state,
-        expenses: [{ name: "Expense", amount: 0, frequency: "monthly" }, ...state.expenses]
-      };
-    case "remove-expense":
-      if (state.expenses.length <= 1) {
-        return state;
-      }
-
-      return {
-        ...state,
-        expenses: state.expenses.filter((_, index) => index !== action.index)
-      };
-    case "set-expense-name":
-      return {
-        ...state,
-        expenses: state.expenses.map((expense, index) =>
-          index === action.index ? { ...expense, name: action.name.slice(0, 64) } : expense
-        )
-      };
-    case "set-expense-amount":
-      return {
-        ...state,
-        expenses: state.expenses.map((expense, index) =>
-          index === action.index
-            ? { ...expense, amount: normalizeMoney(action.amount, MAX_EXPENSE) }
-            : expense
-        )
-      };
-    case "set-expense-frequency":
-      return {
-        ...state,
-        expenses: state.expenses.map((expense, index) =>
-          index === action.index ? { ...expense, frequency: action.frequency } : expense
-        )
-      };
-    case "set-investment":
-      return {
-        ...state,
-        investments: {
-          ...state.investments,
-          [action.field]: normalizeMoney(action.amount, MAX_INVESTMENT)
-        }
-      };
-    default:
-      return state;
-  }
-};
-
-type MoneyFieldProps = {
-  id: string;
-  label: string;
-  value: number;
-  max: number;
-  onChange: (value: number) => void;
-  labelAccessory?: ReactNode;
-};
-
-function MoneyField({
-  id,
+function Breakdown({
+  state,
+  chart,
+  close,
+}: {
+  state: BudgetState;
+  chart: boolean;
+  close: () => void;
+}) {
+  const t = calculateTotals(state);
+  const outflow = t.totalExpenses + t.totalInvestments;
+  const items = expenseRows(state.expenses)
+    .map((row) => ({ ...row, monthly: toMonthlyAmount(row.amount, row.frequency) }))
+    .sort((a, b) => b.monthly - a.monthly);
+  const rows = {
+    "Take-home pay": t.monthlyIncome,
+    Expenses: t.totalExpenses,
+    Investments: t.totalInvestments,
+    "Total outflow": outflow,
+    "Left over": t.leftover,
+  };
+  return (
+    <Sheet title={chart ? "Expense breakdown" : "Annual breakdown"} close={close}>
+      {chart ? (
+        <>
+          <Stat name="Monthly total" value={cad(t.totalExpenses)} />
+          {t.totalExpenses ? (
+            items.map((row) => (
+              <div key={row.index}>
+                <Stat
+                  name={row.name || "Expense"}
+                  value={cad(row.monthly)}
+                  hint={percent(row.monthly, t.totalExpenses)}
+                />
+                <div className="track">
+                  <span style={{ width: percent(row.monthly, t.totalExpenses) }} />
+                </div>
+              </div>
+            ))
+          ) : (
+            <p>Add an expense amount to see its share.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <section>
+            <h3>12-month projection</h3>
+            {Object.entries(rows).map(([name, value]) => (
+              <Stat
+                key={name}
+                name={name}
+                value={cad(value * 12)}
+                hint={t.monthlyIncome ? percent(value, t.monthlyIncome) + " of pay" : undefined}
+              />
+            ))}
+            <Stat
+              name="Income coverage"
+              hint="Take-home pay divided by outflow"
+              value={
+                outflow ? (t.monthlyIncome / outflow).toFixed(2) + "×" : t.monthlyIncome ? "∞" : "—"
+              }
+            />
+          </section>
+          <section>
+            <h3>Annual investments</h3>
+            {fields.map((key) => {
+              const n = toMonthlyAmount(state.investments[key], state.frequencies.investments[key]);
+              return (
+                <Stat
+                  key={key}
+                  name={buckets[key]}
+                  value={cad(n * 12)}
+                  hint={
+                    cad(n) +
+                    "/mo" +
+                    (t.monthlyIncome ? " · " + percent(n, t.monthlyIncome) + " of pay" : "")
+                  }
+                />
+              );
+            })}
+          </section>
+        </>
+      )}
+    </Sheet>
+  );
+}
+function Row({
+  icon,
   label,
   value,
-  max,
-  onChange,
-  labelAccessory
-}: MoneyFieldProps) {
-  const amountInput = (
-    <div className="relative w-full">
-      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-forest-700">
-        $
-      </span>
-      <input
-        id={id}
-        type="number"
-        min={0}
-        max={max}
-        step={1}
-        value={value}
-        onChange={(event) => onChange(toNumber(event.target.value))}
-        onFocus={selectInputValueOnFocus}
-        className="input tabular-nums pl-7 pr-3 text-right"
-      />
-    </div>
-  );
-
-  if (labelAccessory) {
-    return (
-      <div className="space-y-2">
-        <label htmlFor={id} className="block text-sm font-medium text-forest-800">
-          {label}
-        </label>
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(100px,140px)] items-center gap-3">
-          {labelAccessory}
-          {amountInput}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <label htmlFor={id} className="text-sm font-medium text-forest-800">
-        {label}
-      </label>
-      <div className="w-[140px]">{amountInput}</div>
-    </div>
-  );
-}
-
-type PercentFieldProps = {
-  id: string;
+  hint,
+  onClick,
+}: {
+  icon?: IconName;
   label: string;
   value: number;
-  max: number;
-  onChange: (value: number) => void;
-};
-
-function PercentField({ id, label, value, max, onChange }: PercentFieldProps) {
+  hint?: string;
+  onClick: () => void;
+}) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <label htmlFor={id} className="text-sm font-medium text-forest-800">
-        {label}
-      </label>
-      <div className="relative w-[140px]">
-        <input
-          id={id}
-          type="number"
-          min={0}
-          max={max}
-          step={0.1}
-          value={value}
-          onChange={(event) => onChange(toNumber(event.target.value))}
-          onFocus={selectInputValueOnFocus}
-          className="input tabular-nums pl-3 pr-8 text-right"
-        />
-        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-forest-700">
-          %
+    <button className="row" onClick={onClick}>
+      {icon && (
+        <span className="badge">
+          <Icon name={icon} />
         </span>
+      )}
+      <span>
+        {label}
+        {hint && <small>{hint}</small>}
+      </span>
+      <strong>{cad(value)}</strong>
+      <Icon name="right" />
+    </button>
+  );
+}
+
+export default function BudgetApp({ username }: { username: string }) {
+  const { data, status, loadError, flush, commit, editingRef } = useBudget();
+  const list = useSearchParams().get("view") === "expenses";
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [details, setDetails] = useState(false);
+  function edit(value: Editor | null) {
+    editingRef.current = value !== null;
+    setEditor(value);
+  }
+  async function go(tab: Tab) {
+    if (tab === "plans") {
+      if (await flush()) location.assign(routes.plans);
+      return;
+    }
+    history.pushState(null, "", routes[tab]);
+    window.scrollTo(0, 0);
+  }
+  if (!data)
+    return (
+      <div className="loading" role="status">
+        {loadError ? (
+          <>
+            {loadError}
+            <button className="primary" onClick={() => location.reload()}>
+              Retry
+            </button>
+          </>
+        ) : (
+          "Loading budget…"
+        )}
       </div>
-    </div>
-  );
-}
-
-type FrequencySelectProps = {
-  id: string;
-  value: BudgetFrequency;
-  onChange: (value: BudgetFrequency) => void;
-  showLabel?: boolean;
-};
-
-function FrequencySelect({
-  id,
-  value,
-  onChange,
-  showLabel = true
-}: FrequencySelectProps) {
-  const control = (
-    <select
-      id={id}
-      value={value}
-      onChange={(event) => onChange(event.target.value as BudgetFrequency)}
-      className="input h-10 min-w-0 py-0 pl-2 pr-7"
-    >
-      <option value="monthly">Monthly</option>
-      <option value="bi-weekly">Bi-weekly</option>
-    </select>
-  );
-
-  if (!showLabel) {
-    return control;
-  }
-
+    );
+  const { state, activePlan } = data;
+  const t = calculateTotals(state);
+  const items = expenseRows(state.expenses);
+  const failed = ["error", "expired", "conflict"].includes(status);
+  const balance = cad(list ? t.totalExpenses : Math.abs(t.leftover));
+  const title = list
+    ? "Monthly expenses"
+    : t.leftover < 0
+      ? "Over budget each month"
+      : t.monthlyIncome && !t.leftover
+        ? "Fully allocated"
+        : "Left over each month";
   return (
-    <label htmlFor={id} className="flex items-center gap-2 text-sm text-forest-800">
-      <span>Frequency</span>
-      {control}
-    </label>
-  );
-}
-
-type BudgetAppProps = {
-  username: string;
-};
-
-type ActivePlanMeta = {
-  id: number;
-  name: string;
-};
-
-type ModalOverlayProps = {
-  isOpen: boolean;
-  onClose: () => void;
-  labelledBy: string;
-  children: ReactNode;
-};
-
-function ModalOverlay({ isOpen, onClose, labelledBy, children }: ModalOverlayProps) {
-  if (!isOpen || typeof document === "undefined") {
-    return null;
-  }
-
-  return createPortal(
-    <div
-      className={MODAL_OVERLAY_CLASS}
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={labelledBy}
+    <Shell
+      username={username}
+      tab={list ? "list" : "home"}
+      plan={activePlan.name}
+      go={go}
+      flush={flush}
     >
-      <article className={MODAL_PANEL_CLASS} onClick={(event) => event.stopPropagation()}>
-        {children}
-      </article>
-    </div>,
-    document.body
-  );
-}
-
-export default function BudgetApp({ username }: BudgetAppProps) {
-  const router = useRouter();
-  const [state, dispatch] = useReducer(reducer, DEFAULT_STATE);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
-  const [hasPendingEdits, setHasPendingEdits] = useState(false);
-  const [initialized, setInitialized] = useState(false);
-  const stateReadyForSave = useRef(false);
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const [activePlan, setActivePlan] = useState<ActivePlanMeta | null>(null);
-  const [isIncomeHelpOpen, setIsIncomeHelpOpen] = useState(false);
-  const [isExpenseChartOpen, setIsExpenseChartOpen] = useState(false);
-  const [isInvestmentHelpOpen, setIsInvestmentHelpOpen] = useState(false);
-  const [isSummaryHelpOpen, setIsSummaryHelpOpen] = useState(false);
-  const [incomeViewMode, setIncomeViewMode] = useState<ViewMode>("list");
-  const [expenseViewMode, setExpenseViewMode] = useState<ViewMode>("list");
-  const [showAllExpenses, setShowAllExpenses] = useState(false);
-  const [investmentViewMode, setInvestmentViewMode] = useState<ViewMode>("list");
-
-  const safeDispatch = (action: Action) => {
-    setHasPendingEdits(true);
-    setSaveStatus("saving");
-    dispatch(action);
-  };
-
-  useEffect(() => {
-    let active = true;
-    // Activity restores effects with old state: reload the session's active plan first.
-    stateReadyForSave.current = false;
-
-    const loadState = async () => {
-      try {
-        const response = await fetch("/api/state", {
-          method: "GET",
-          cache: "no-store"
-        });
-
-        if (response.status === 401) {
-          router.push("/");
-          router.refresh();
-          return;
-        }
-
-        if (!response.ok) {
-          throw new Error("Unable to load budget state.");
-        }
-
-        const payload = (await response.json()) as {
-          state?: BudgetState;
-          activePlan?: ActivePlanMeta;
-        };
-        if (!active) {
-          return;
-        }
-
-        dispatch({
-          type: "replace",
-          state: sanitizeBudgetState(payload.state)
-        });
-        setActivePlan(payload.activePlan ?? null);
-        setHasPendingEdits(false);
-        setSaveStatus("idle");
-        stateReadyForSave.current = true;
-        setInitialized(true);
-      } catch (error) {
-        if (!active) {
-          return;
-        }
-
-        setLoadError(
-          error instanceof Error ? error.message : "Unable to load budget state."
-        );
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void loadState();
-
-    return () => {
-      active = false;
-      stateReadyForSave.current = false;
-    };
-  }, [router]);
-
-  useEffect(() => {
-    if (!stateReadyForSave.current || !initialized || !hasPendingEdits) {
-      return;
-    }
-
-    const timeout = window.setTimeout(async () => {
-      try {
-        const response = await fetch("/api/state", {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify(state)
-        });
-
-        if (!response.ok) {
-          throw new Error("Unable to save budget state.");
-        }
-
-        const payload = (await response.json()) as { activePlan?: ActivePlanMeta };
-        if (payload.activePlan) {
-          setActivePlan(payload.activePlan);
-        }
-
-        setHasPendingEdits(false);
-        setSaveStatus("saved");
-
-        window.setTimeout(() => {
-          setSaveStatus((current) => (current === "saved" ? "idle" : current));
-        }, 1200);
-      } catch {
-        setSaveStatus("error");
-      }
-    }, 800);
-
-    return () => {
-      window.clearTimeout(timeout);
-    };
-  }, [state, initialized, hasPendingEdits]);
-
-  useEffect(() => {
-    if (!isIncomeHelpOpen && !isExpenseChartOpen && !isInvestmentHelpOpen && !isSummaryHelpOpen) {
-      return;
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setIsIncomeHelpOpen(false);
-        setIsExpenseChartOpen(false);
-        setIsInvestmentHelpOpen(false);
-        setIsSummaryHelpOpen(false);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [isIncomeHelpOpen, isExpenseChartOpen, isInvestmentHelpOpen, isSummaryHelpOpen]);
-
-  useEffect(() => {
-    if (!isIncomeHelpOpen && !isExpenseChartOpen && !isInvestmentHelpOpen && !isSummaryHelpOpen) {
-      return;
-    }
-
-    const previousBodyOverflow = document.body.style.overflow;
-    const previousHtmlOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
-
-    return () => {
-      document.body.style.overflow = previousBodyOverflow;
-      document.documentElement.style.overflow = previousHtmlOverflow;
-    };
-  }, [isIncomeHelpOpen, isExpenseChartOpen, isInvestmentHelpOpen, isSummaryHelpOpen]);
-
-  const totals = useMemo(() => calculateTotals(state), [state]);
-  const summaryInsights = useMemo(() => {
-    const monthlyInvestmentTfsa = toMonthlyEquivalent(
-      state.investments.tfsa,
-      state.frequencies.investments.tfsa
-    );
-    const monthlyInvestmentFhsa = toMonthlyEquivalent(
-      state.investments.fhsa,
-      state.frequencies.investments.fhsa
-    );
-    const monthlyInvestmentRrsp = toMonthlyEquivalent(
-      state.investments.rrsp,
-      state.frequencies.investments.rrsp
-    );
-    const monthlyInvestmentEmergencyFund = toMonthlyEquivalent(
-      state.investments.emergencyFund,
-      state.frequencies.investments.emergencyFund
-    );
-    const monthlyOutflow = totals.totalExpenses + totals.totalInvestments;
-    const percentOfIncome = (value: number) =>
-      totals.monthlyIncome > 0 ? (value / totals.monthlyIncome) * 100 : 0;
-
-    return {
-      monthlyOutflow,
-      annualIncome: totals.monthlyIncome * 12,
-      annualExpenses: totals.totalExpenses * 12,
-      annualInvestments: totals.totalInvestments * 12,
-      annualLeftover: totals.leftover * 12,
-      monthlyInvestments: {
-        tfsa: monthlyInvestmentTfsa,
-        fhsa: monthlyInvestmentFhsa,
-        rrsp: monthlyInvestmentRrsp,
-        emergencyFund: monthlyInvestmentEmergencyFund
-      },
-      annualInvestmentsByBucket: {
-        tfsa: monthlyInvestmentTfsa * 12,
-        fhsa: monthlyInvestmentFhsa * 12,
-        rrsp: monthlyInvestmentRrsp * 12,
-        emergencyFund: monthlyInvestmentEmergencyFund * 12
-      },
-      expenseShare: percentOfIncome(totals.totalExpenses),
-      investmentShares: {
-        tfsa: percentOfIncome(monthlyInvestmentTfsa),
-        fhsa: percentOfIncome(monthlyInvestmentFhsa),
-        rrsp: percentOfIncome(monthlyInvestmentRrsp),
-        emergencyFund: percentOfIncome(monthlyInvestmentEmergencyFund)
-      },
-      leftoverShare: percentOfIncome(totals.leftover),
-      coverageRatio:
-        monthlyOutflow > 0 ? totals.monthlyIncome / monthlyOutflow : totals.monthlyIncome > 0 ? Infinity : null
-    };
-  }, [totals, state]);
-  const incomeBreakdown = useMemo(
-    () =>
-      calculateOntarioNetIncomeFromInput({
-        yearlySalary: state.yearlySalary,
-        bonusType: state.bonusType,
-        bonusValue: state.bonusValue
-      }),
-    [state.yearlySalary, state.bonusType, state.bonusValue]
-  );
-  const expensesByAmount = useMemo(
-    () =>
-      state.expenses
-        .map((expense, index) => ({ expense, index }))
-        .sort((left, right) => {
-          const amountDiff = left.expense.amount - right.expense.amount;
-          if (amountDiff === 0) {
-            return left.index - right.index;
-          }
-
-          return -amountDiff;
-        }),
-    [state.expenses]
-  );
-  const hasMoreExpensesThanPreview = expensesByAmount.length > EXPENSES_PREVIEW_COUNT;
-  const visibleExpenses =
-    showAllExpenses || !hasMoreExpensesThanPreview
-      ? expensesByAmount
-      : expensesByAmount.slice(0, EXPENSES_PREVIEW_COUNT);
-  useEffect(() => {
-    if (expenseViewMode !== "edit" && (hasMoreExpensesThanPreview || !showAllExpenses)) {
-      return;
-    }
-
-    const resetTimer = window.setTimeout(() => {
-      setIsExpenseChartOpen(false);
-      setShowAllExpenses(false);
-    }, 0);
-
-    return () => window.clearTimeout(resetTimer);
-  }, [expenseViewMode, hasMoreExpensesThanPreview, showAllExpenses]);
-  const expenseChart = useMemo(() => {
-    const slices = state.expenses
-      .map((expense, index) => ({
-        index,
-        name: expense.name.trim().length > 0 ? expense.name : `Expense ${index + 1}`,
-        frequencyLabel: expense.frequency === "bi-weekly" ? "Bi-weekly" : "Monthly",
-        monthlyAmount: toMonthlyEquivalent(expense.amount, expense.frequency)
-      }))
-      .sort((left, right) => {
-        const amountDiff = right.monthlyAmount - left.monthlyAmount;
-        if (amountDiff === 0) {
-          return left.index - right.index;
-        }
-        return amountDiff;
-      })
-      .map((slice, chartIndex) => ({
-        ...slice,
-        color: EXPENSE_CHART_COLORS[chartIndex % EXPENSE_CHART_COLORS.length]
-      }));
-
-    const totalMonthlyExpenses = slices.reduce((sum, slice) => sum + slice.monthlyAmount, 0);
-    const percentages = slices.map((slice) =>
-      totalMonthlyExpenses > 0 ? (slice.monthlyAmount / totalMonthlyExpenses) * 100 : 0
-    );
-    const slicesWithPercent = slices.map((slice, sliceIndex) => {
-      const percentage = percentages[sliceIndex] ?? 0;
-      const start = percentages
-        .slice(0, sliceIndex)
-        .reduce((sum, slicePercentage) => sum + slicePercentage, 0);
-      return {
-        ...slice,
-        percentage,
-        start,
-        end: start + percentage
-      };
-    });
-
-    const chartStops = slicesWithPercent
-      .filter((slice) => slice.percentage > 0)
-      .map((slice) => `${slice.color} ${slice.start}% ${Math.min(slice.end, 100)}%`);
-
-    return {
-      totalMonthlyExpenses,
-      slices: slicesWithPercent,
-      backgroundImage:
-        chartStops.length > 0
-          ? `conic-gradient(${chartStops.join(", ")})`
-          : "conic-gradient(#d8e6de 0 100%)"
-    };
-  }, [state.expenses]);
-  const investmentLimitGuide = useMemo(() => {
-    const tfsaYearly = toYearlyEquivalent(
-      state.investments.tfsa,
-      state.frequencies.investments.tfsa
-    );
-    const fhsaYearly = toYearlyEquivalent(
-      state.investments.fhsa,
-      state.frequencies.investments.fhsa
-    );
-    const rrspYearly = toYearlyEquivalent(
-      state.investments.rrsp,
-      state.frequencies.investments.rrsp
-    );
-    const rrspBasedOnIncome = state.rrspIncome2025 * 0.18;
-    const rrspLimit = Math.min(RRSP_2026_CAP, rrspBasedOnIncome);
-
-    return {
-      rrspBasedOnIncome,
-      rrspLimit,
-      entries: [
-        {
-          id: "tfsa",
-          label: "TFSA",
-          yearlyContribution: tfsaYearly,
-          yearlyLimit: TFSA_2026_LIMIT,
-          frequencyLabel:
-            state.frequencies.investments.tfsa === "bi-weekly" ? "Bi-weekly" : "Monthly"
-        },
-        {
-          id: "fhsa",
-          label: "FHSA",
-          yearlyContribution: fhsaYearly,
-          yearlyLimit: FHSA_2026_LIMIT,
-          frequencyLabel:
-            state.frequencies.investments.fhsa === "bi-weekly" ? "Bi-weekly" : "Monthly"
-        },
-        {
-          id: "rrsp",
-          label: "RRSP",
-          yearlyContribution: rrspYearly,
-          yearlyLimit: rrspLimit,
-          frequencyLabel:
-            state.frequencies.investments.rrsp === "bi-weekly" ? "Bi-weekly" : "Monthly"
-        }
-      ].map((entry) => ({
-        ...entry,
-        usagePercent:
-          entry.yearlyLimit > 0 ? (entry.yearlyContribution / entry.yearlyLimit) * 100 : 0
-      }))
-    };
-  }, [
-    state.rrspIncome2025,
-    state.frequencies.investments.fhsa,
-    state.frequencies.investments.rrsp,
-    state.frequencies.investments.tfsa,
-    state.investments.fhsa,
-    state.investments.rrsp,
-    state.investments.tfsa
-  ]);
-
-  const logout = async () => {
-    setIsLoggingOut(true);
-
-    try {
-      await fetch("/api/auth/logout", { method: "POST" });
-    } finally {
-      router.push("/");
-      router.refresh();
-    }
-  };
-
-  const statusLabel =
-    saveStatus === "saving"
-      ? "Saving..."
-      : saveStatus === "saved"
-        ? "Saved"
-        : saveStatus === "error"
-          ? "Save failed"
-          : "";
-
-  if (loading) {
-    return (
-      <section className="card w-full p-8">
-        <p className="text-sm text-forest-700/80">Loading your budget...</p>
-      </section>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <section className="w-full rounded-2xl border border-rose-200 bg-white p-8 shadow-card">
-        <p className="text-sm text-rose-700">{loadError}</p>
-      </section>
-    );
-  }
-
-  return (
-    <section className="w-full space-y-5 md:space-y-7">
-      <header className="flex flex-col gap-4 px-1 py-1 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <span className="app-mark" aria-hidden="true">B</span>
+      {failed ? (
+        <div className="warning" role="alert">
+          Unsaved.{" "}
+          {status === "conflict"
+            ? "The active plan changed."
+            : status === "expired"
+              ? "Your session expired."
+              : "Check your connection."}{" "}
+          Closing will lose your edits.
           <div>
-            <p className="font-display text-lg font-semibold leading-none">Budget</p>
-              <p className="mt-1 text-xs text-forest-600">{username} · Personal finance</p>
+            <button onClick={flush}>Retry</button>
+            <button onClick={() => location.reload()}>Discard &amp; reload</button>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-          <ThemeToggle />
-          {statusLabel ? (
-            <p className="tabular-nums inline-flex items-center gap-2 px-2 text-xs font-semibold text-forest-600">
-              <span className={`h-1.5 w-1.5 rounded-full ${saveStatus === "error" ? "bg-rose-500" : "bg-wealth-500"}`} />
-              {statusLabel}
-            </p>
-          ) : null}
-          <Link href="/plans" className="btn-green px-3 py-2 text-sm font-medium">
-            Switch Plan
-          </Link>
-          <button
-            type="button"
-            disabled={isLoggingOut}
-            onClick={logout}
-            className="btn-green px-3 py-2 text-sm font-medium"
-          >
-            {isLoggingOut ? "Logging out..." : "Logout"}
-          </button>
+      ) : loadError ? (
+        <p role="alert">
+          {loadError} <button onClick={() => location.reload()}>Reload</button>
+        </p>
+      ) : (
+        <span className="save" role="status">
+          {status === "saving" ? "Saving…" : status === "saved" ? "Saved" : ""}
+        </span>
+      )}
+      <section className="hero">
+        <h1>{title}</h1>
+        <div
+          className={`balance ${balance.length > 10 ? "long" : ""} ${!list && t.leftover < 0 ? "danger" : ""}`}
+        >
+          {balance}
         </div>
-      </header>
-
-      <section className="dashboard-hero">
-        <div className="relative z-10 flex flex-col gap-8 xl:flex-row xl:items-end xl:justify-between">
-          <div className="max-w-3xl">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="eyebrow">{activePlan?.name ?? "Monthly plan"}</p>
-              <span className="h-1 w-1 rounded-full bg-wealth-500" />
-              <p className="text-xs font-medium text-forest-600">Monthly snapshot</p>
-            </div>
-            <p className="mt-5 text-sm font-semibold text-forest-600">Available to allocate</p>
-            <h1 className={`tabular-nums mt-1 text-5xl font-medium tracking-[-0.055em] sm:text-6xl ${totals.leftover < 0 ? "text-rose-700" : "text-forest-900"}`}>
-              {cad.format(totals.leftover)}
-            </h1>
-            <p className="mt-4 max-w-xl text-sm leading-6 text-forest-600">
-              {totals.leftover < 0
-                ? "Your monthly outflow is above your net income. Review a category below to rebalance."
-                : "What remains after monthly expenses and contributions to your investment goals."}
-            </p>
-          </div>
-
-          <div className="grid w-full gap-3 sm:grid-cols-3 xl:max-w-3xl">
-            <div className="metric-tile metric-tile-income">
-              <p className="text-xs font-semibold text-forest-600">Net income</p>
-              <p className="tabular-nums mt-2 text-xl font-semibold text-forest-900">{cad.format(totals.monthlyIncome)}</p>
-            </div>
-            <div className="metric-tile metric-tile-expenses">
-              <p className="text-xs font-semibold text-forest-600">Expenses</p>
-              <p className="tabular-nums mt-2 text-xl font-semibold text-forest-900">{cad.format(totals.totalExpenses)}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsSummaryHelpOpen(true)}
-              className="metric-tile metric-tile-investments text-left transition hover:-translate-y-0.5 hover:border-wealth-500/60"
-              aria-label="Open expanded monthly summary"
-            >
-              <p className="text-xs font-semibold text-forest-600">Investments</p>
-              <p className="tabular-nums mt-2 text-xl font-semibold text-forest-900">{cad.format(totals.totalInvestments)}</p>
+        {!list &&
+          (t.monthlyIncome ? (
+            <Allocation totals={t} />
+          ) : (
+            <button className="primary" onClick={() => edit("income")}>
+              <Icon name="plus" />
+              Set income
+            </button>
+          ))}
+      </section>
+      {list ? (
+        <>
+          <div className="tools">
+            <button className="primary" onClick={() => edit("new")}>
+              <Icon name="plus" />
+              Add expense
+            </button>
+            <button className="secondary" onClick={() => setDetails(true)}>
+              <Icon name="chart" />
+              Breakdown
             </button>
           </div>
-        </div>
-      </section>
-
-      <div className="grid items-start gap-6 xl:grid-cols-3">
-        <div className="space-y-6">
-          <section className="section-card section-card-income">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="eyebrow">Cash in</p>
-                <h2 className="mt-2 text-2xl font-semibold">Income</h2>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsIncomeHelpOpen(true)}
-                  aria-label="How net income is calculated"
-                  title="How net income is calculated"
-                  className="btn-secondary h-9 w-9 px-0 py-0 leading-none"
-                >
-                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                    question_mark
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setIncomeViewMode((current) => (current === "edit" ? "list" : "edit"))
-                  }
-                  aria-label={incomeViewMode === "edit" ? "Confirm income edits" : "Edit income"}
-                  title={incomeViewMode === "edit" ? "Confirm income edits" : "Edit income"}
-                  className="btn-primary flex h-10 w-14 items-center justify-center px-0 py-0 text-sm font-medium"
-                >
-                  {incomeViewMode === "edit" ? (
-                    <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                      check
-                    </span>
-                  ) : (
-                    "Edit"
-                  )}
-                </button>
-              </div>
-            </div>
-            {incomeViewMode === "edit" ? (
-              <>
-                <MoneyField
-                  id="yearly-salary"
-                  label="Yearly Salary (CAD)"
-                  value={state.yearlySalary}
-                  max={MAX_YEARLY_SALARY}
-                  onChange={(amount) => safeDispatch({ type: "set-yearly-salary", amount })}
-                />
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <label htmlFor="bonus-type" className="text-sm font-medium text-forest-800">
-                      Year-end Bonus
-                    </label>
-                    <select
-                      id="bonus-type"
-                      value={state.bonusType}
-                      onChange={(event) =>
-                        safeDispatch({
-                          type: "set-bonus-type",
-                          bonusType: event.target.value as BonusType
-                        })
-                      }
-                      className="input h-10 min-w-[220px] py-0 pr-8 md:w-[260px]"
-                    >
-                      <option value="none">No bonus</option>
-                      <option value="amount">Dollar amount</option>
-                      <option value="percentage">Percentage of salary</option>
-                    </select>
-                  </div>
-                </div>
-                {state.bonusType === "amount" ? (
-                  <MoneyField
-                    id="bonus-amount"
-                    label="Bonus Amount (CAD)"
-                    value={state.bonusValue}
-                    max={MAX_BONUS_AMOUNT}
-                    onChange={(amount) => safeDispatch({ type: "set-bonus-value", amount })}
-                  />
-                ) : null}
-                {state.bonusType === "percentage" ? (
-                  <PercentField
-                    id="bonus-percent"
-                    label="Bonus Percentage"
-                    value={state.bonusValue}
-                    max={MAX_BONUS_PERCENT}
-                    onChange={(amount) => safeDispatch({ type: "set-bonus-value", amount })}
-                  />
-                ) : null}
-              </>
-            ) : (
-              <div className="space-y-3">
-                <p className="text-sm text-forest-600">Your annual earnings at a glance.</p>
-                <div className="overflow-hidden rounded-xl border border-forest-100 bg-paper/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.58)]">
-                  <ul className="divide-y divide-forest-100/90">
-                    <li className="flex items-center justify-between gap-4 px-4 py-3">
-                      <p className="text-sm font-medium text-forest-900">Yearly salary</p>
-                      <p className="tabular-nums text-sm font-semibold text-forest-900">
-                        {cad.format(state.yearlySalary)}
-                      </p>
-                    </li>
-                    <li className="flex items-center justify-between gap-4 px-4 py-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-forest-900">Year-end bonus</p>
-                        <p className="text-xs text-forest-700/75">
-                          {state.bonusType === "amount"
-                            ? "Dollar amount"
-                            : state.bonusType === "percentage"
-                              ? "Percentage of salary"
-                              : "No bonus configured"}
-                        </p>
-                      </div>
-                      <p className="tabular-nums text-sm font-semibold text-forest-900">
-                        {state.bonusType === "none"
-                          ? "No bonus"
-                          : state.bonusType === "amount"
-                            ? cad.format(state.bonusValue)
-                            : `${state.bonusValue}% of salary`}
-                      </p>
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            )}
-            <div className="section-total rounded-xl border border-forest-200/80 bg-paper/55 p-4">
-              <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-                Yearly Net Income (After Tax + Deductions)
-              </p>
-              <p className="tabular-nums mt-2 text-2xl font-semibold text-forest-700">
-                {cad.format(incomeBreakdown.annualNetIncome)}
-              </p>
-            </div>
-          </section>
-
-        </div>
-
-        <section className="section-card section-card-expenses">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="eyebrow">Cash out</p>
-              <h2 className="mt-2 text-2xl font-semibold">Expenses</h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                {expenseViewMode === "list" ? (
-                  <button
-                    type="button"
-                    onClick={() => setIsExpenseChartOpen(true)}
-                    aria-label="Show expense pie chart"
-                    title="Show expense pie chart"
-                    className="btn-secondary h-10 w-10 px-0 py-0 leading-none"
-                  >
-                    <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                      pie_chart
-                    </span>
-                  </button>
-                ) : null}
-                {expenseViewMode === "edit" ? (
-                  <button
-                    type="button"
-                    onClick={() => safeDispatch({ type: "add-expense" })}
-                    aria-label="Add expense"
-                    title="Add expense"
-                    className="btn-secondary h-10 w-10 px-0 py-0 text-wealth-500"
-                  >
-                    <span aria-hidden="true" className="text-[28px] font-light leading-none">
-                      +
-                    </span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpenseViewMode((current) => (current === "edit" ? "list" : "edit"))
-                  }
-                  aria-label={expenseViewMode === "edit" ? "Confirm expense edits" : "Edit expenses"}
-                  title={expenseViewMode === "edit" ? "Confirm expense edits" : "Edit expenses"}
-                  className="btn-primary flex h-10 w-14 items-center justify-center px-0 py-0 text-sm font-medium"
-                >
-                  {expenseViewMode === "edit" ? (
-                    <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                      check
-                    </span>
-                  ) : (
-                    "Edit"
-                  )}
-                </button>
-            </div>
-          </div>
-
-          {expenseViewMode === "edit" ? (
-            <div className="space-y-4">
-              {state.expenses.map((expense, index) => (
-                <article
-                  key={`expense-${index}`}
-                  className="rounded-xl border border-forest-100 bg-paper/70 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.58)] sm:p-4"
-                >
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-[minmax(0,1fr)_40px] items-center gap-2">
-                      <input
-                        type="text"
-                        aria-label="Expense name"
-                        value={expense.name}
-                        onChange={(event) =>
-                          safeDispatch({
-                            type: "set-expense-name",
-                            index,
-                            name: event.target.value
-                          })
-                        }
-                        placeholder="Category"
-                        className="input min-w-0"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => safeDispatch({ type: "remove-expense", index })}
-                        disabled={state.expenses.length <= 1}
-                        aria-label="Delete expense"
-                        title="Delete expense"
-                        className="btn-secondary h-10 w-10 border-rose-300 px-0 py-0 leading-none text-rose-700 hover:bg-rose-50 active:bg-rose-100 disabled:opacity-40"
-                      >
-                        <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                          delete
-                        </span>
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-[minmax(0,1fr)_minmax(100px,140px)] items-center gap-3">
-                      <FrequencySelect
-                        id={`expense-frequency-${index}`}
-                        value={expense.frequency}
-                        showLabel={false}
-                        onChange={(frequency) =>
-                          safeDispatch({
-                            type: "set-expense-frequency",
-                            index,
-                            frequency
-                          })
-                        }
-                      />
-                      <div className="relative w-full">
-                        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-forest-700">
-                          $
-                        </span>
-                        <input
-                          type="number"
-                          aria-label={`${expense.name || `Expense ${index + 1}`} amount`}
-                          min={0}
-                          max={MAX_EXPENSE}
-                          step={1}
-                          value={expense.amount}
-                          onChange={(event) =>
-                            safeDispatch({
-                              type: "set-expense-amount",
-                              index,
-                              amount: toNumber(event.target.value)
-                            })
-                          }
-                          onFocus={selectInputValueOnFocus}
-                          className="input tabular-nums pl-7 pr-3 text-right"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
+          <h2>
+            Expenses <span className="count">{items.length}</span>
+          </h2>
+          {items.length ? (
+            items.map((item) => (
+              <Row
+                key={item.index}
+                label={item.name || "Expense"}
+                value={item.amount}
+                hint={
+                  item.frequency === "monthly"
+                    ? "Monthly"
+                    : "Bi-weekly · " + cad(toMonthlyAmount(item.amount, item.frequency)) + "/mo"
+                }
+                onClick={() => edit(item.index)}
+              />
+            ))
           ) : (
-            <div className="space-y-3">
-              <p className="text-sm text-forest-600">Where your monthly budget is going.</p>
-              <div className="overflow-hidden rounded-xl border border-forest-100 bg-paper/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.58)]">
-                <ul className="divide-y divide-forest-100/90">
-                  {visibleExpenses.map(({ expense, index }, expenseIndex) => (
-                    <li
-                      key={`expense-list-${index}`}
-                      className="flex items-center justify-between gap-4 px-4 py-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-forest-900">
-                          {expense.name.trim().length > 0
-                            ? expense.name
-                            : `Expense ${expenseIndex + 1}`}
-                        </p>
-                        <p className="text-xs text-forest-700/75">
-                          {expense.frequency === "bi-weekly" ? "Bi-weekly" : "Monthly"}
-                        </p>
-                      </div>
-                      <p className="tabular-nums text-sm font-semibold text-forest-900">
-                        {cad.format(expense.amount)}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              {hasMoreExpensesThanPreview ? (
-                <button
-                  type="button"
-                  onClick={() => setShowAllExpenses((current) => !current)}
-                  className="btn-secondary w-full px-3 py-2 text-sm font-medium"
-                >
-                  {showAllExpenses ? "View less" : "View more"}
-                </button>
-              ) : null}
-            </div>
+            <p>No expenses yet. Add a recurring cost like rent or groceries.</p>
           )}
-          <div className="section-total rounded-xl border border-forest-200/80 bg-paper/55 p-4">
-            <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-              Total Expenses (Monthly Equivalent)
-            </p>
-            <p className="tabular-nums mt-2 text-2xl font-semibold text-forest-700">
-              {cad.format(totals.totalExpenses)}
-            </p>
-          </div>
-        </section>
-
-        <section className="section-card section-card-investments">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="eyebrow">Build wealth</p>
-              <h2 className="mt-2 text-2xl font-semibold">Investments</h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsInvestmentHelpOpen(true)}
-                aria-label="How investment limits are calculated"
-                title="How investment limits are calculated"
-                className="btn-secondary h-9 w-9 px-0 py-0 leading-none"
-              >
-                <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                  read_more
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setInvestmentViewMode((current) => (current === "edit" ? "list" : "edit"))
-                }
-                aria-label={
-                  investmentViewMode === "edit" ? "Confirm investment edits" : "Edit investments"
-                }
-                title={
-                  investmentViewMode === "edit" ? "Confirm investment edits" : "Edit investments"
-                }
-                className="btn-primary flex h-10 w-14 items-center justify-center px-0 py-0 text-sm font-medium"
-              >
-                {investmentViewMode === "edit" ? (
-                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">
-                    check
-                  </span>
-                ) : (
-                  "Edit"
-                )}
-              </button>
-            </div>
-          </div>
-          {investmentViewMode === "edit" ? (
-            <div className="space-y-4">
-              <MoneyField
-                id="tfsa"
-                label="TFSA"
-                value={state.investments.tfsa}
-                max={MAX_INVESTMENT}
-                onChange={(amount) =>
-                  safeDispatch({ type: "set-investment", field: "tfsa", amount })
-                }
-                labelAccessory={
-                  <FrequencySelect
-                    id="investment-frequency-tfsa"
-                    value={state.frequencies.investments.tfsa}
-                    showLabel={false}
-                    onChange={(frequency) =>
-                      safeDispatch({
-                        type: "set-investment-frequency",
-                        field: "tfsa",
-                        frequency
-                      })
-                    }
-                  />
-                }
-              />
-              <MoneyField
-                id="fhsa"
-                label="FHSA"
-                value={state.investments.fhsa}
-                max={MAX_INVESTMENT}
-                onChange={(amount) =>
-                  safeDispatch({ type: "set-investment", field: "fhsa", amount })
-                }
-                labelAccessory={
-                  <FrequencySelect
-                    id="investment-frequency-fhsa"
-                    value={state.frequencies.investments.fhsa}
-                    showLabel={false}
-                    onChange={(frequency) =>
-                      safeDispatch({
-                        type: "set-investment-frequency",
-                        field: "fhsa",
-                        frequency
-                      })
-                    }
-                  />
-                }
-              />
-              <MoneyField
-                id="rrsp"
-                label="RRSP"
-                value={state.investments.rrsp}
-                max={MAX_INVESTMENT}
-                onChange={(amount) =>
-                  safeDispatch({ type: "set-investment", field: "rrsp", amount })
-                }
-                labelAccessory={
-                  <FrequencySelect
-                    id="investment-frequency-rrsp"
-                    value={state.frequencies.investments.rrsp}
-                    showLabel={false}
-                    onChange={(frequency) =>
-                      safeDispatch({
-                        type: "set-investment-frequency",
-                        field: "rrsp",
-                        frequency
-                      })
-                    }
-                  />
-                }
-              />
-              <MoneyField
-                id="emergency-fund"
-                label="Emergency Fund"
-                value={state.investments.emergencyFund}
-                max={MAX_INVESTMENT}
-                onChange={(amount) =>
-                  safeDispatch({ type: "set-investment", field: "emergencyFund", amount })
-                }
-                labelAccessory={
-                  <FrequencySelect
-                    id="investment-frequency-emergency-fund"
-                    value={state.frequencies.investments.emergencyFund}
-                    showLabel={false}
-                    onChange={(frequency) =>
-                      safeDispatch({
-                        type: "set-investment-frequency",
-                        field: "emergencyFund",
-                        frequency
-                      })
-                    }
-                  />
-                }
-              />
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <p className="text-sm text-forest-600">Contributions toward your longer-term goals.</p>
-              <div className="overflow-hidden rounded-xl border border-forest-100 bg-paper/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.58)]">
-                <ul className="divide-y divide-forest-100/90">
-                  <li className="flex items-center justify-between gap-4 px-4 py-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-forest-900">TFSA</p>
-                      <p className="text-xs text-forest-700/75">
-                        {state.frequencies.investments.tfsa === "bi-weekly"
-                          ? "Bi-weekly"
-                          : "Monthly"}
-                      </p>
-                    </div>
-                    <p className="tabular-nums text-sm font-semibold text-forest-900">
-                      {cad.format(state.investments.tfsa)}
-                    </p>
-                  </li>
-                  <li className="flex items-center justify-between gap-4 px-4 py-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-forest-900">FHSA</p>
-                      <p className="text-xs text-forest-700/75">
-                        {state.frequencies.investments.fhsa === "bi-weekly"
-                          ? "Bi-weekly"
-                          : "Monthly"}
-                      </p>
-                    </div>
-                    <p className="tabular-nums text-sm font-semibold text-forest-900">
-                      {cad.format(state.investments.fhsa)}
-                    </p>
-                  </li>
-                  <li className="flex items-center justify-between gap-4 px-4 py-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-forest-900">RRSP</p>
-                      <p className="text-xs text-forest-700/75">
-                        {state.frequencies.investments.rrsp === "bi-weekly"
-                          ? "Bi-weekly"
-                          : "Monthly"}
-                      </p>
-                    </div>
-                    <p className="tabular-nums text-sm font-semibold text-forest-900">
-                      {cad.format(state.investments.rrsp)}
-                    </p>
-                  </li>
-                  <li className="flex items-center justify-between gap-4 px-4 py-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-forest-900">Emergency fund</p>
-                      <p className="text-xs text-forest-700/75">
-                        {state.frequencies.investments.emergencyFund === "bi-weekly"
-                          ? "Bi-weekly"
-                          : "Monthly"}
-                      </p>
-                    </div>
-                    <p className="tabular-nums text-sm font-semibold text-forest-900">
-                      {cad.format(state.investments.emergencyFund)}
-                    </p>
-                  </li>
-                </ul>
-              </div>
-            </div>
-          )}
-          <div className="section-total rounded-xl border border-forest-200/80 bg-paper/55 p-4">
-            <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-              Total Investments (Monthly Equivalent)
-            </p>
-            <p className="tabular-nums mt-2 text-2xl font-semibold text-forest-700">
-              {cad.format(totals.totalInvestments)}
-            </p>
-          </div>
-        </section>
-      </div>
-
-      <ModalOverlay
-        isOpen={isSummaryHelpOpen}
-        onClose={() => setIsSummaryHelpOpen(false)}
-        labelledBy="summary-help-title"
-      >
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-              Budget Summary
-            </p>
-            <h3 id="summary-help-title" className="mt-1 text-2xl font-semibold">
-              Expanded Monthly + Annual View
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsSummaryHelpOpen(false)}
-            className="btn-secondary h-9 px-3 py-0 text-sm"
-          >
-            Close
+        </>
+      ) : (
+        <>
+          <h2>Monthly budget</h2>
+          <Row
+            icon="income"
+            label="Take-home pay"
+            value={t.monthlyIncome}
+            onClick={() => edit("income")}
+          />
+          <Row icon="list" label="Expenses" value={t.totalExpenses} onClick={() => go("list")} />
+          <Row
+            icon="invest"
+            label="Investments"
+            value={t.totalInvestments}
+            onClick={() => edit("investments")}
+          />
+          <button className="annual" onClick={() => setDetails(true)}>
+            <Icon name="chart" />
+            View annual breakdown
+            <Icon name="right" />
           </button>
-        </div>
-
-        <p className="mt-3 text-sm text-forest-700/85">
-          This view shows where your monthly net income goes and projects the same pattern over
-          12 months using your current inputs.
-        </p>
-
-        <div className="mt-6 grid gap-3 rounded-xl border border-forest-200 bg-paper/55 p-4 text-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Monthly net income</span>
-            <span className="tabular-nums font-semibold">{cad.format(totals.monthlyIncome)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Monthly expenses</span>
-            <span className="tabular-nums font-semibold">{cad.format(totals.totalExpenses)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Invest: TFSA</span>
-            <span className="tabular-nums font-semibold">
-              {cad.format(summaryInsights.monthlyInvestments.tfsa)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Invest: FHSA</span>
-            <span className="tabular-nums font-semibold">
-              {cad.format(summaryInsights.monthlyInvestments.fhsa)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Invest: RRSP</span>
-            <span className="tabular-nums font-semibold">
-              {cad.format(summaryInsights.monthlyInvestments.rrsp)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Invest: Emergency fund</span>
-            <span className="tabular-nums font-semibold">
-              {cad.format(summaryInsights.monthlyInvestments.emergencyFund)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between border-t border-forest-200/80 pt-3">
-            <span className="text-forest-700/90">Total monthly investments</span>
-            <span className="tabular-nums font-semibold">{cad.format(totals.totalInvestments)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Total monthly outflow</span>
-            <span className="tabular-nums font-semibold">{cad.format(summaryInsights.monthlyOutflow)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-forest-700/90">Monthly leftover cash</span>
-            <span
-              className={`tabular-nums font-semibold ${
-                totals.leftover < 0 ? "text-rose-700" : "text-forest-700"
-              }`}
-            >
-              {cad.format(totals.leftover)}
-            </span>
-          </div>
-        </div>
-
-        <div className="mt-5 grid gap-4 md:grid-cols-2">
-          <article className="rounded-xl border border-forest-200 bg-paper/55 p-4">
-            <h4 className="text-sm font-semibold text-forest-900">Allocation of net income</h4>
-            <div className="mt-3 space-y-2 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Leftover cash</span>
-                <span
-                  className={`tabular-nums font-semibold ${
-                    summaryInsights.leftoverShare < 0 ? "text-rose-700" : "text-forest-700"
-                  }`}
-                >
-                  {summaryInsights.leftoverShare.toFixed(1)}%
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Expenses</span>
-                <span className="tabular-nums font-semibold">
-                  {summaryInsights.expenseShare.toFixed(1)}%
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: TFSA</span>
-                <span className="tabular-nums font-semibold">
-                  {summaryInsights.investmentShares.tfsa.toFixed(1)}%
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: FHSA</span>
-                <span className="tabular-nums font-semibold">
-                  {summaryInsights.investmentShares.fhsa.toFixed(1)}%
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: RRSP</span>
-                <span className="tabular-nums font-semibold">
-                  {summaryInsights.investmentShares.rrsp.toFixed(1)}%
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: Emergency fund</span>
-                <span className="tabular-nums font-semibold">
-                  {summaryInsights.investmentShares.emergencyFund.toFixed(1)}%
-                </span>
-              </div>
-              <div className="flex items-center justify-between border-t border-forest-200/80 pt-2">
-                <span className="text-forest-700/90">Income coverage ratio</span>
-                <span className="tabular-nums font-semibold">
-                  {summaryInsights.coverageRatio === null
-                    ? "N/A"
-                    : summaryInsights.coverageRatio === Infinity
-                      ? "No outflow"
-                      : `${summaryInsights.coverageRatio.toFixed(2)}x`}
-                </span>
-              </div>
-            </div>
-          </article>
-
-          <article className="rounded-xl border border-forest-200 bg-paper/55 p-4">
-            <h4 className="text-sm font-semibold text-forest-900">12-month projection</h4>
-            <div className="mt-3 space-y-2 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Net income</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualIncome)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Expenses</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualExpenses)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: TFSA</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualInvestmentsByBucket.tfsa)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: FHSA</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualInvestmentsByBucket.fhsa)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: RRSP</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualInvestmentsByBucket.rrsp)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Invest: Emergency fund</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualInvestmentsByBucket.emergencyFund)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between border-t border-forest-200/80 pt-2">
-                <span className="text-forest-700/90">Total investments</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(summaryInsights.annualInvestments)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Projected leftover</span>
-                <span
-                  className={`tabular-nums font-semibold ${
-                    summaryInsights.annualLeftover < 0 ? "text-rose-700" : "text-forest-700"
-                  }`}
-                >
-                  {cad.format(summaryInsights.annualLeftover)}
-                </span>
-              </div>
-            </div>
-          </article>
-        </div>
-      </ModalOverlay>
-
-      <ModalOverlay
-        isOpen={isIncomeHelpOpen}
-        onClose={() => setIsIncomeHelpOpen(false)}
-        labelledBy="income-help-title"
-      >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-                  Income Calculator
-                </p>
-                <h3 id="income-help-title" className="mt-1 text-2xl font-semibold">
-                  Ontario After-Tax Income (2026)
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsIncomeHelpOpen(false)}
-                className="btn-secondary h-9 px-3 py-0 text-sm"
-              >
-                Close
-              </button>
-            </div>
-
-            <p className="mt-3 text-sm text-forest-700/85">
-              Monthly income is calculated from annual salary + bonus, then reduced by
-              federal/provincial tax and mandatory CPP/EI deductions.
-            </p>
-
-            <div className="mt-6 grid gap-3 rounded-xl border border-forest-200 bg-paper/55 p-4 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Annual salary</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.annualSalary)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Annual bonus</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.annualBonus)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between border-t border-forest-200/80 pt-3">
-                <span className="text-forest-700/90">Gross annual income</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.annualGrossIncome)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Federal income tax</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.federalTax)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">Ontario income tax</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.provincialTax)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">CPP contribution</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.cppContribution)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-forest-700/90">EI premium</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.eiPremium)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between border-t border-forest-200/80 pt-3">
-                <span className="text-forest-700/90">Total annual deductions</span>
-                <span className="tabular-nums font-semibold">
-                  {cad.format(incomeBreakdown.totalDeductions)}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-5 rounded-xl border border-forest-300/70 bg-gradient-to-br from-forest-50 via-paper to-white p-4">
-              <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-                Monthly Net Income Used In Budget
-              </p>
-              <p className="tabular-nums mt-2 text-3xl font-semibold text-forest-700">
-                {cad.format(incomeBreakdown.monthlyNetIncome)}
-              </p>
-            </div>
-      </ModalOverlay>
-
-      <ModalOverlay
-        isOpen={isExpenseChartOpen}
-        onClose={() => setIsExpenseChartOpen(false)}
-        labelledBy="expense-chart-title"
-      >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-                  Expenses Breakdown
-                </p>
-                <h3 id="expense-chart-title" className="mt-1 text-2xl font-semibold">
-                  Expense Pie Chart
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsExpenseChartOpen(false)}
-                className="btn-secondary h-9 px-3 py-0 text-sm"
-              >
-                Close
-              </button>
-            </div>
-
-            <p className="mt-3 text-sm text-forest-700/85">
-              Each slice shows that category&apos;s share of your total monthly expenses.
-            </p>
-
-            <div className="mt-6 grid gap-5 lg:grid-cols-[260px_1fr] lg:items-start">
-              <div className="mx-auto">
-                <div
-                  className="relative h-[220px] w-[220px] rounded-full border border-forest-200/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]"
-                  style={{ backgroundImage: expenseChart.backgroundImage }}
-                >
-                  <div className="absolute inset-[24%] flex flex-col items-center justify-center rounded-full border border-forest-200/80 bg-paper/90 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.75)]">
-                    <span className="text-xs text-forest-700/80">Monthly total</span>
-                    <span className="tabular-nums mt-1 text-lg font-semibold text-forest-900">
-                      {cad.format(expenseChart.totalMonthlyExpenses)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="overflow-hidden rounded-xl border border-forest-200 bg-paper/55">
-                <ul className="divide-y divide-forest-100/90">
-                  {expenseChart.slices.map((slice) => (
-                    <li
-                      key={`expense-chart-${slice.index}`}
-                      className="flex items-center justify-between gap-4 px-4 py-3"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span
-                          className="h-3.5 w-3.5 shrink-0 rounded-full border border-forest-300/70"
-                          style={{ backgroundColor: slice.color }}
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-forest-900">
-                            {slice.name}
-                          </p>
-                          <p className="text-xs text-forest-700/75">{slice.frequencyLabel}</p>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <p className="tabular-nums text-sm font-semibold text-forest-900">
-                          {slice.percentage.toFixed(1)}%
-                        </p>
-                        <p className="tabular-nums text-xs text-forest-700/80">
-                          {cad.format(slice.monthlyAmount)}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-      </ModalOverlay>
-
-      <ModalOverlay
-        isOpen={isInvestmentHelpOpen}
-        onClose={() => setIsInvestmentHelpOpen(false)}
-        labelledBy="investment-help-title"
-      >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="caps-label text-xs font-semibold uppercase text-forest-600">
-                  Registered Accounts
-                </p>
-                <h3 id="investment-help-title" className="mt-1 text-2xl font-semibold">
-                  Yearly Contribution Limits (2026)
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsInvestmentHelpOpen(false)}
-                className="btn-secondary h-9 px-3 py-0 text-sm"
-              >
-                Close
-              </button>
-            </div>
-
-            <p className="mt-3 text-sm text-forest-700/85">
-              Yearly totals use your selected frequency for TFSA, FHSA, and RRSP. Limits used:
-              TFSA {cad.format(TFSA_2026_LIMIT)}, FHSA {cad.format(FHSA_2026_LIMIT)}, RRSP
-              {` min(${cad.format(RRSP_2026_CAP)}, 18% of 2025 income)`}.
-            </p>
-
-            <div className="mt-5 rounded-xl border border-forest-200 bg-paper/55 p-4">
-              <div className="flex flex-wrap items-end gap-3">
-                <label
-                  htmlFor="rrsp-income-2025"
-                  className="text-sm font-medium text-forest-900"
-                >
-                  2025 income for RRSP limit
-                </label>
-                <div className="relative min-w-[220px] flex-1 md:max-w-[280px]">
-                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-forest-700">
-                    $
-                  </span>
-                  <input
-                    id="rrsp-income-2025"
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={state.rrspIncome2025}
-                    onChange={(event) =>
-                      safeDispatch({
-                        type: "set-rrsp-income-2025",
-                        amount: Math.max(0, toNumber(event.target.value))
-                      })
-                    }
-                    onFocus={selectInputValueOnFocus}
-                    className="input tabular-nums pl-7 pr-3 text-right"
-                  />
-                </div>
-              </div>
-              <p className="tabular-nums mt-2 text-sm text-forest-700/90">
-                18% of 2025 income: {cad.format(investmentLimitGuide.rrspBasedOnIncome)}. RRSP
-                limit used: {cad.format(investmentLimitGuide.rrspLimit)}.
-              </p>
-            </div>
-
-            <div className="mt-5 space-y-3">
-              {investmentLimitGuide.entries.map((entry) => {
-                const cappedUsagePercent = Math.min(entry.usagePercent, 100);
-                const isOverLimit =
-                  entry.yearlyLimit > 0 && entry.yearlyContribution > entry.yearlyLimit;
-                const remainingRoom = Math.max(entry.yearlyLimit - entry.yearlyContribution, 0);
-
-                return (
-                  <article
-                    key={entry.id}
-                    className="rounded-xl border border-forest-200 bg-paper/55 p-4"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-forest-900">{entry.label}</p>
-                        <p className="text-xs text-forest-700/75">
-                          Based on current {entry.frequencyLabel.toLowerCase()} amount
-                        </p>
-                      </div>
-                      <p className="tabular-nums text-sm font-semibold text-forest-900">
-                        {entry.usagePercent.toFixed(1)}%
-                      </p>
-                    </div>
-
-                    <div className="mt-3 h-2 overflow-hidden rounded-full bg-forest-100">
-                      <div
-                        className={`h-full rounded-full ${
-                          isOverLimit ? "bg-rose-500" : "bg-forest-600"
-                        }`}
-                        style={{ width: `${cappedUsagePercent}%` }}
-                      />
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-forest-700/90">
-                      <span className="tabular-nums">
-                        Yearly contribution: {cad.format(entry.yearlyContribution)}
-                      </span>
-                      <span className="tabular-nums">
-                        Limit: {cad.format(entry.yearlyLimit)}
-                      </span>
-                    </div>
-
-                    {entry.id === "rrsp" && entry.yearlyLimit === 0 ? (
-                      <p className="mt-2 text-xs text-forest-700/80">
-                        Enter 2025 income above to calculate RRSP room.
-                      </p>
-                    ) : isOverLimit ? (
-                      <p className="tabular-nums mt-2 text-xs text-rose-700">
-                        Over limit by {cad.format(entry.yearlyContribution - entry.yearlyLimit)}.
-                      </p>
-                    ) : (
-                      <p className="tabular-nums mt-2 text-xs text-forest-700/85">
-                        Remaining room: {cad.format(remainingRoom)}.
-                      </p>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-      </ModalOverlay>
-    </section>
+        </>
+      )}
+      {editor !== null && (
+        <BudgetEditor
+          editor={editor}
+          state={state}
+          close={() => edit(null)}
+          save={(next) => {
+            edit(null);
+            commit(next);
+          }}
+        />
+      )}
+      {details && <Breakdown chart={list} state={state} close={() => setDetails(false)} />}
+    </Shell>
   );
 }

@@ -158,7 +158,7 @@ export const sanitizeBudgetState = (input: unknown): BudgetState => {
   };
 };
 
-const toMonthlyAmount = (amount: number, frequency: BudgetFrequency) =>
+export const toMonthlyAmount = (amount: number, frequency: BudgetFrequency) =>
   frequency === "bi-weekly" ? (amount * 26) / 12 : amount;
 
 export const calculateTotals = (state: BudgetState) => {

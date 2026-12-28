@@ -22,8 +22,14 @@ async function LoginContent() {
 
 export default function HomePage() {
   return (
-    <main className="flex min-h-screen items-center justify-center px-4 py-6 sm:px-6 lg:py-8">
-      <Suspense fallback={<p role="status" className="text-sm text-forest-600">Loading sign in...</p>}>
+    <main>
+      <Suspense
+        fallback={
+          <p role="status" className="loading">
+            Loading sign in...
+          </p>
+        }
+      >
         <LoginContent />
       </Suspense>
     </main>

@@ -1,62 +1,71 @@
 "use client";
-
 import { useEffect, useState } from "react";
 
-type ResolvedTheme = "light" | "dark";
-
-const THEME_STORAGE_KEY = "budget-theme";
-
-const getDocumentTheme = (): ResolvedTheme =>
-  document.documentElement.dataset.theme === "light" ? "light" : "dark";
-
-const applyTheme = (theme: ResolvedTheme) => {
+const key = "budget-theme";
+function preference() {
+  try {
+    return localStorage.getItem(key) || "system";
+  } catch {
+    return "system";
+  }
+}
+function apply(mode: string) {
+  const dark =
+    mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const theme = dark ? "dark" : "light";
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
-};
-
-export default function ThemeToggle() {
-  const [theme, setTheme] = useState<ResolvedTheme>("dark");
-
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", dark ? "#191311" : "#fcf8f4");
+}
+export function useAppearance() {
   useEffect(() => {
-    const syncFrame = window.requestAnimationFrame(() => {
-      setTheme(getDocumentTheme());
-    });
-    const mediaQuery = window.matchMedia?.("(prefers-color-scheme: light)");
-    const handleSystemThemeChange = () => {
-      const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (savedTheme !== "light" && savedTheme !== "dark") {
-        const nextTheme = mediaQuery?.matches ? "light" : "dark";
-        applyTheme(nextTheme);
-        setTheme(nextTheme);
-      }
-    };
-
-    mediaQuery?.addEventListener("change", handleSystemThemeChange);
+    const query = matchMedia("(prefers-color-scheme: dark)");
+    function sync() {
+      apply(preference());
+    }
+    sync();
+    query.addEventListener("change", sync);
+    window.addEventListener("storage", sync);
     return () => {
-      window.cancelAnimationFrame(syncFrame);
-      mediaQuery?.removeEventListener("change", handleSystemThemeChange);
+      query.removeEventListener("change", sync);
+      window.removeEventListener("storage", sync);
     };
   }, []);
-
-  const toggleTheme = () => {
-    const nextTheme = getDocumentTheme() === "dark" ? "light" : "dark";
-    window.localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
-    applyTheme(nextTheme);
-    setTheme(nextTheme);
-  };
-
+}
+export default function ThemeToggle() {
+  const [mode, set] = useState("system");
+  useEffect(() => {
+    const sync = () => set(preference());
+    const id = requestAnimationFrame(sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      cancelAnimationFrame(id);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   return (
-    <button
-      type="button"
-      onClick={toggleTheme}
-      aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-      aria-pressed={theme === "dark"}
-      title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface-strong)] text-lg leading-none text-[var(--color-text-muted)] shadow-[var(--shadow-control)] transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-alt)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
-    >
-      <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
-        {theme === "dark" ? "light_mode" : "dark_mode"}
-      </span>
-    </button>
+    <fieldset>
+      <legend>Appearance</legend>
+      <div className="segments">
+        {["system", "light", "dark"].map((value) => (
+          <button
+            type="button"
+            key={value}
+            aria-pressed={mode === value}
+            onClick={() => {
+              try {
+                localStorage.setItem(key, value);
+              } catch {}
+              set(value);
+              apply(value);
+            }}
+          >
+            {value}
+          </button>
+        ))}
+      </div>
+    </fieldset>
   );
 }

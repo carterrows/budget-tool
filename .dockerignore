@@ -4,3 +4,7 @@
 node_modules
 npm-debug.log*
 README.md
+.npm-cache
+.playwright-cli
+output/playwright
+data

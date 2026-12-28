@@ -4,7 +4,21 @@ Self-hosted personal budgeting app built with Next.js App Router, TypeScript, Ta
 
 The app supports up to 3 budget plans per user and keeps user state isolated by account.
 
-![Budget Tool demo](public/demo.gif)
+## Install on iPhone
+
+Serve the production build over HTTPS. Open the site in Safari, tap Share,
+choose Add to Home Screen, enable Open as Web App if available, and tap Add.
+Sign in from the Home Screen icon. Tap Account to choose System, Light or Dark.
+
+Overview shows the monthly budget. Tap a row to edit its details. Done applies
+the change and starts a save immediately. Cancel leaves saved values alone.
+Wait for Saved before closing. If a save fails, keep the app open and retry.
+Unsaved changes live only in memory and can be lost if iOS closes the app.
+
+The production service worker requires HTTPS or localhost. It caches only a
+public offline page. Opening a budget requires a connection. After a deployment,
+close existing windows and reopen online to pick up the new version. Increment
+the cache version in `public/sw.js` when changing the offline page.
 
 ## Features
 - Username/password auth with server-side sessions.
@@ -18,13 +32,13 @@ The app supports up to 3 budget plans per user and keeps user state isolated by 
   - bonus (none, fixed amount, or % of salary)
   - expenses (monthly or bi-weekly frequency)
   - investments: `tfsa`, `fhsa`, `rrsp`, `emergencyFund` (monthly or bi-weekly per bucket)
-- Autosave (~800ms debounce) to SQLite state for the active plan.
+- Serialized saves to SQLite for the active plan, with retry on failure.
 - Monthly summary: net income, total expenses, total investments, leftover cash.
 - Expanded summary popup: allocation percentages, coverage ratio, and 12-month projections.
 - Ontario 2026 income tax/deduction model used for monthly net income.
 
 ## Tech Stack
-- Next.js 16.4.2 App Router (single service)
+- Next.js 16 App Router (single service)
 - React 19 + TypeScript
 - Tailwind CSS
 - SQLite via `better-sqlite3`
@@ -34,11 +48,13 @@ The app supports up to 3 budget plans per user and keeps user state isolated by 
 ## Rendering and Navigation
 
 Cache Components and partial prefetching reuse the layout and page loading shells.
-The Next.js 16.4 `ensureStatic = "prefetch"` guarantee and `navigation()` boundaries
+The Next.js `ensureStatic = "prefetch"` guarantee and `navigation()` boundaries
 keep session checks and personalized UI out of prefetches; authentication still
 runs on navigation. Budget and plan data remain uncached behind the existing
-`no-store` APIs. Returning to the budget reloads the active plan before autosave
-can resume, including when Next.js restores a retained route.
+`no-store` APIs. Overview and Expenses share one editor. Returning from
+Plans reloads the active plan. A clean editor refreshes on resume.
+
+Run `node --test tests/editor.test.mjs` with Node 24 for editor regression tests.
 
 ## Local Development
 1. Install dependencies:
@@ -54,7 +70,7 @@ can resume, including when Next.js restores a retained route.
 
 Notes:
 - `Sign Up` is enabled only when `ALLOW_SIGNUP=true`.
-- `Continue as Dev User` is available only when:
+- `Development login` is available only when:
   - `NODE_ENV !== "production"`
   - `DEV_LOGIN_ENABLED !== "false"`
 - `DEV_LOGIN_USERNAME` defaults to `dev-user` and must match `^[a-z0-9_-]{3,32}$`.
@@ -121,7 +137,9 @@ Important:
 - `POST /api/auth/dev-login` (non-production only, if enabled)
 - `GET /api/me` -> returns `{ username }` when authenticated
 - `GET /api/state` -> returns state for active plan and plan metadata
-- `PUT /api/state` -> sanitizes and saves full current state for active plan
+- `PUT /api/state` accepts `{ planId, state }` and saves the sanitized active
+  budget. Missing or stale IDs return HTTP 409. Reload older clients before
+  editing after this upgrade. No database migration is required.
 - `GET /api/plans` -> returns plans list, active plan id, max plans
 - `POST /api/plans` -> creates a new default-state plan and makes it active
 - `POST /api/plans/switch` -> sets active plan for current session

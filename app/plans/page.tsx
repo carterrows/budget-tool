@@ -12,15 +12,19 @@ async function PlansContent() {
     redirect("/");
   }
 
-  return (
-    <PlansManager username={user.username} />
-  );
+  return <PlansManager username={user.username} />;
 }
 
 export default function PlansPage() {
   return (
-    <main className="mx-auto min-h-screen w-full max-w-[1280px] px-4 py-5 sm:px-6 md:py-8 lg:px-8">
-      <Suspense fallback={<p role="status" className="text-sm text-forest-600">Loading plans...</p>}>
+    <main>
+      <Suspense
+        fallback={
+          <p role="status" className="loading">
+            Loading plans...
+          </p>
+        }
+      >
         <PlansContent />
       </Suspense>
     </main>
