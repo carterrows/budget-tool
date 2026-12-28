@@ -28,6 +28,8 @@ pnpm-debug.log*
 
 # local tooling cache
 .npm-cache/
+output/playwright/
+.playwright-cli/
 
 # misc
 .DS_Store

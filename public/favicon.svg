@@ -1,9 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Budget app favicon" viewBox="8 8 240 240">
-  <!-- Background circle -->
-  <circle cx="128" cy="128" r="120" fill="#06402b"/>
-
-  <!-- Centered bold dollar sign -->
-  <text x="128" y="128" text-anchor="middle" dominant-baseline="middle" dy="0.08em" font-size="150" font-weight="800" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" fill="#F7F5F2">
-    $
-  </text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<path fill="#2c201c" d="M0 0h100v100H0z"/>
+<g transform="skewX(-14)" stroke-width="14" stroke-linecap="round">
+<path stroke="#fcf8f4" d="M41 54v18"/><path stroke="#de7753" d="M62 29v43"/><path stroke="#fcf8f4" d="M83 40v32"/>
+</g></svg>
