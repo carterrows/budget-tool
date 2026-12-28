@@ -1,3 +1,4 @@
+import { setupRules } from "./financial-store";
 import fs from "fs";
 import path from "path";
 import Database from "better-sqlite3";
@@ -78,6 +79,7 @@ const database = global.__budgetDb ?? new Database(databasePath);
 
 if (!global.__budgetDb) {
   initDatabase(database);
+  setupRules(database);
   global.__budgetDb = database;
   global.__budgetDbPath = databasePath;
 }

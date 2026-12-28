@@ -1,3 +1,4 @@
+import type { FinancialSnapshot } from "@/lib/financial";
 import { useState } from "react";
 import {
   calculateTotals,
@@ -5,6 +6,7 @@ import {
   MAX_BONUS_PERCENT,
   MAX_EXPENSE,
   MAX_INVESTMENT,
+  MAX_ROOM,
   MAX_YEARLY_SALARY,
   sanitizeBudgetState,
   toMonthlyAmount,
@@ -22,14 +24,16 @@ function Amount({
   max,
   change,
   percent = false,
+  optional = false,
 }: {
   label: string;
-  value: number;
+  value: number | undefined;
   max: number;
-  change: (n: number) => void;
+  change: (n: number, cleared: boolean) => void;
   percent?: boolean;
+  optional?: boolean;
 }) {
-  const [raw, set] = useState(value ? value.toFixed(2) : "");
+  const [raw, set] = useState(value || (optional && value === 0) ? value.toFixed(2) : "");
   const validAmount = (text: string) =>
     /^\d*\.?\d{0,2}$/.test(text) && text !== "." && Number(text) <= max;
   const invalid = !validAmount(raw);
@@ -41,7 +45,7 @@ function Amount({
         <input
           inputMode="decimal"
           aria-label={label}
-          placeholder="0.00"
+          placeholder={optional ? "Use estimate" : "0.00"}
           aria-invalid={invalid}
           value={raw}
           onFocus={(e) => e.target.select()}
@@ -57,7 +61,7 @@ function Amount({
             set(text);
             const valid = validAmount(text);
             e.target.setCustomValidity(valid ? "" : "Enter a valid amount within the limit.");
-            if (valid) change(Number(text));
+            if (valid) change(Number(text), !text);
           }}
         />
       </span>
@@ -105,8 +109,24 @@ export function Stat({ name, value, hint }: { name: string; value: string; hint?
   );
 }
 
-function Tax({ state }: { state: BudgetState }) {
-  const t = calculateOntarioNetIncomeFromInput(state);
+function Source({ financial }: { financial: FinancialSnapshot }) {
+  const { rules, checked, warning } = financial;
+  return (
+    <small>
+      <a href={rules.source} target="_blank" rel="noreferrer">
+        CRA payroll rules
+      </a>
+      {" · Effective "}
+      {rules.effective}
+      {" · "}
+      {checked ? "Checked " + checked : "Bundled data"}
+      {warning && <span className="danger"> {warning}</span>}
+    </small>
+  );
+}
+
+function Tax({ state, financial }: { state: BudgetState; financial: FinancialSnapshot }) {
+  const t = calculateOntarioNetIncomeFromInput(state, financial.rules);
   const rows = {
     "Annual salary": t.annualSalary,
     Bonus: t.annualBonus,
@@ -122,7 +142,8 @@ function Tax({ state }: { state: BudgetState }) {
   };
   return (
     <details>
-      <summary>Ontario tax estimate · 2026</summary>
+      <summary>Ontario tax estimate · {financial.rules.effective.slice(0, 4)}</summary>
+      <Source financial={financial} />
       {Object.entries(rows).map(([name, value]) => (
         <Stat key={name} name={name} value={cad(value)} />
       ))}
@@ -131,12 +152,14 @@ function Tax({ state }: { state: BudgetState }) {
 }
 
 export default function BudgetEditor({
+  financial,
   state,
   editor,
   close,
   save,
 }: {
   state: BudgetState;
+  financial: FinancialSnapshot;
   editor: Editor;
   close: () => void;
   save: (state: BudgetState) => void;
@@ -151,11 +174,14 @@ export default function BudgetEditor({
   });
   const [dirty, mark] = useState(false);
   const item = draft.expenses[index];
-  const totals = calculateTotals(draft);
+  const { year, rules } = financial;
+  const priorYear = year - 1;
+  const rooms = draft.roomByYear[year] ?? {};
+  const totals = calculateTotals(draft, rules);
   const limits = {
-    tfsa: 7000,
-    fhsa: 8000,
-    rrsp: Math.min(33810, draft.rrspIncome2025 * 0.18),
+    tfsa: rules.tfsa,
+    fhsa: rules.fhsa,
+    rrsp: Math.min(rules.rrsp, (draft.rrspIncomeByYear[priorYear] ?? 0) * rules.rrspRate),
     emergencyFund: null,
   };
   function update(change: Partial<BudgetState>) {
@@ -251,16 +277,29 @@ export default function BudgetEditor({
               />
             )}
             <Stat name="Monthly take-home" value={cad(totals.monthlyIncome)} />
-            <Tax state={draft} />
+            <Tax financial={financial} state={draft} />
           </>
         )}
         {editor === "investments" && (
           <>
+            <small>
+              <a
+                href="https://www.canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                CRA annual limits
+              </a>
+              {" · "}
+              {financial.checked ? "Checked " + financial.checked : "Bundled data"}
+              {financial.warning && <span className="danger"> {financial.warning}</span>}
+            </small>
             {fields.map((key) => {
               const amount = draft.investments[key],
                 frequency = draft.frequencies.investments[key],
                 monthly = toMonthlyAmount(amount, frequency),
-                limit = limits[key];
+                personal = key === "emergencyFund" ? undefined : rooms[key],
+                limit = personal ?? limits[key];
               return (
                 <div key={key}>
                   <div className="pair">
@@ -287,24 +326,55 @@ export default function BudgetEditor({
                   </small>
                   {limit !== null && (
                     <small className={monthly * 12 > limit ? "danger" : ""}>
-                      2026 estimate {cad(limit)}
+                      {year} {personal === undefined ? "estimate" : "personal room"} {cad(limit)}
                       {limit > 0 ? " · " + ((monthly * 1200) / limit).toFixed(1) + "% used" : ""}
-                      {monthly * 12 > limit ? " · Above estimate" : ""}
+                      {monthly * 12 > limit
+                        ? personal === undefined
+                          ? " · Above estimate"
+                          : " · Above personal room"
+                        : ""}
                     </small>
                   )}
                 </div>
               );
             })}
             <Amount
-              label="2025 income for RRSP estimate"
+              label={priorYear + " earned income for RRSP estimate"}
               max={MAX_YEARLY_SALARY}
-              value={draft.rrspIncome2025}
-              change={(rrspIncome2025) => update({ rrspIncome2025 })}
+              value={draft.rrspIncomeByYear[priorYear]}
+              change={(income) =>
+                update({ rrspIncomeByYear: { ...draft.rrspIncomeByYear, [priorYear]: income } })
+              }
             />
             <small>
-              RRSP estimate uses 18% of 2025 income up to {cad(33810)}. Check actual contribution
-              room separately. Estimates exclude carryover and personal adjustments.
+              RRSP estimate uses {Number((rules.rrspRate * 100).toFixed(2))}% of {priorYear} earned
+              income up to {cad(rules.rrsp)}. Estimates exclude carryover, pension adjustments and
+              prior contributions.
             </small>
+            <details>
+              <summary>Personal contribution room · {year}</summary>
+              <small>
+                Enter your total available room for the year before these planned contributions.
+                Leave blank for estimates. Zero means no room.
+              </small>
+              {(["tfsa", "fhsa", "rrsp"] as const).map((key) => (
+                <Amount
+                  key={key}
+                  label={buckets[key] + " personal room"}
+                  optional
+                  max={MAX_ROOM}
+                  value={rooms[key]}
+                  change={(value, cleared) =>
+                    update({
+                      roomByYear: {
+                        ...draft.roomByYear,
+                        [year]: { ...rooms, [key]: cleared ? undefined : value },
+                      },
+                    })
+                  }
+                />
+              ))}
+            </details>
             <Stat name="Monthly investments" value={cad(totals.totalInvestments)} />
           </>
         )}

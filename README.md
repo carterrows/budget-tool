@@ -35,7 +35,42 @@ the cache version in `public/sw.js` when changing the offline page.
 - Serialized saves to SQLite for the active plan, with retry on failure.
 - Monthly summary: net income, total expenses, total investments, leftover cash.
 - Expanded summary popup: allocation percentages, coverage ratio, and 12-month projections.
-- Ontario 2026 income tax/deduction model used for monthly net income.
+- Ontario employment income estimates and annual investment limits with automatic CRA updates.
+
+## Financial rules and saved plans
+
+The Node service checks for updates at startup and hourly when running. Downloads
+are due monthly through October, weekly in November and daily in December.
+Failures and missing current-year rules retry daily. Keep the SQLite volume
+persistent and allow outbound HTTPS to `www.canada.ca`. No external scheduler,
+API keys or access to personal CRA accounts are needed. The updater sends no
+plan or account data.
+
+The importer reads the [CRA T4127 index](https://www.canada.ca/en/revenue-agency/services/forms-publications/payroll/t4127-payroll-deductions-formulas.html),
+[registered plan limits](https://www.canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html),
+[FHSA rules](https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/first-home-savings-account/contributing-your-fhsa.html)
+and [RRSP rules](https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/rrsps-related-plans/contributing-a-rrsp-prpp/contributions-affect-your-rrsp-prpp-deduction-limit.html).
+The app selects the latest applicable January or July edition by Toronto date.
+The budget loads rules with its state and calculates locally. The 2026 and 2027
+January editions ship in `lib/financial-baseline.json`. Revisions persist in
+`financial_rules` and the last attempt in `financial_refresh`. A failed check
+leaves saved rules in place and shows a warning. If it persists, check service
+logs for “CRA update deferred” and review `lib/cra.ts` against the publications.
+New formula structures, markup changes, values moving more than 25% or large
+changes in reference pay may require review and a code update.
+
+Estimates assume full-year Ontario employment, standard personal credits and
+no dependants. Salary and bonus are combined. Actual payroll rounding, other
+credits and final tax returns can differ. Investment estimates show annual
+additions before personal adjustments. In Investments, enter total personal
+room for the year to override an estimate. Clear the field to restore the
+estimate. Zero explicitly means no room.
+
+Back up the SQLite volume before deploying. Existing plans are converted in
+memory when read and persisted on their next save. The old `rrspIncome2025`
+amount stays under 2025 in `rrspIncomeByYear`. Enter the newly completed
+year's earned income after rollover. Income and room history stay with each
+plan. Run `npm test` for offline tax, importer, rollover and migration checks.
 
 ## Tech Stack
 - Next.js 16 App Router (single service)

@@ -51,15 +51,16 @@ function Allocation({ totals }: { totals: Totals }) {
 }
 
 function Breakdown({
+  totals: t,
   state,
   chart,
   close,
 }: {
   state: BudgetState;
+  totals: Totals;
   chart: boolean;
   close: () => void;
 }) {
-  const t = calculateTotals(state);
   const outflow = t.totalExpenses + t.totalInvestments;
   const items = expenseRows(state.expenses)
     .map((row) => ({ ...row, monthly: toMonthlyAmount(row.amount, row.frequency) }))
@@ -198,8 +199,8 @@ export default function BudgetApp({ username }: { username: string }) {
         )}
       </div>
     );
-  const { state, activePlan } = data;
-  const t = calculateTotals(state);
+  const { state, activePlan, financial } = data;
+  const t = calculateTotals(state, financial.rules);
   const items = expenseRows(state.expenses);
   const failed = ["error", "expired", "conflict"].includes(status);
   const balance = cad(list ? t.totalExpenses : Math.abs(t.leftover));
@@ -218,6 +219,7 @@ export default function BudgetApp({ username }: { username: string }) {
       go={go}
       flush={flush}
     >
+      {financial.warning && <div className="warning" role="status">{financial.warning}</div>}
       {failed ? (
         <div className="warning" role="alert">
           Unsaved.{" "}
@@ -316,6 +318,7 @@ export default function BudgetApp({ username }: { username: string }) {
       )}
       {editor !== null && (
         <BudgetEditor
+          financial={financial}
           editor={editor}
           state={state}
           close={() => edit(null)}
@@ -325,7 +328,7 @@ export default function BudgetApp({ username }: { username: string }) {
           }}
         />
       )}
-      {details && <Breakdown chart={list} state={state} close={() => setDetails(false)} />}
+      {details && <Breakdown totals={t} chart={list} state={state} close={() => setDetails(false)} />}
     </Shell>
   );
 }

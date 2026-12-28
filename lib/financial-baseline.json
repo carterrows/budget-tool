@@ -1,0 +1,206 @@
+[
+  {
+    "effective": "2026-01-01",
+    "source": "https://www.canada.ca/en/revenue-agency/services/forms-publications/payroll/payroll-deductions-t4127-payroll-deductions-formulas/t4127-jan-122nd-edition-effective-january-1-2026/t4127-jan-payroll-deductions-formulas-computer-programs.html",
+    "rrsp": 33810,
+    "tfsa": 7000,
+    "fhsa": 8000,
+    "rrspRate": 0.18,
+    "ympe": 74600,
+    "yampe": 85000,
+    "federal": [
+      [
+        0,
+        0.14
+      ],
+      [
+        58523,
+        0.205
+      ],
+      [
+        117045,
+        0.26
+      ],
+      [
+        181440,
+        0.29
+      ],
+      [
+        258482,
+        0.33
+      ]
+    ],
+    "ontario": [
+      [
+        0,
+        0.0505
+      ],
+      [
+        53891,
+        0.0915
+      ],
+      [
+        107785,
+        0.1116
+      ],
+      [
+        150000,
+        0.1216
+      ],
+      [
+        220000,
+        0.1316
+      ]
+    ],
+    "employment": 1501,
+    "provincialBpa": 12989,
+    "reduction": 300,
+    "surtax": [
+      [
+        5818,
+        0.2
+      ],
+      [
+        7446,
+        0.36
+      ]
+    ],
+    "health": [
+      [
+        20000,
+        0.06,
+        300
+      ],
+      [
+        36000,
+        0.06,
+        450
+      ],
+      [
+        48000,
+        0.25,
+        600
+      ],
+      [
+        72000,
+        0.25,
+        750
+      ],
+      [
+        200000,
+        0.25,
+        900
+      ]
+    ],
+    "bpaMax": 16452,
+    "bpaMin": 14829,
+    "exemption": 3500,
+    "base": 0.0495,
+    "first": 0.01,
+    "second": 0.04,
+    "eiLimit": 68900,
+    "eiRate": 0.0163
+  },
+  {
+    "effective": "2027-01-01",
+    "source": "https://www.canada.ca/en/revenue-agency/services/forms-publications/payroll/t4127-payroll-deductions-formulas/t4127-jan/t4127-jan-payroll-deductions-formulas-computer-programs.html",
+    "rrsp": 35390,
+    "tfsa": 7500,
+    "fhsa": 8000,
+    "rrspRate": 0.18,
+    "ympe": 76700,
+    "yampe": 87400,
+    "federal": [
+      [
+        0,
+        0.14
+      ],
+      [
+        60044,
+        0.205
+      ],
+      [
+        120088,
+        0.26
+      ],
+      [
+        186157,
+        0.29
+      ],
+      [
+        265203,
+        0.33
+      ]
+    ],
+    "ontario": [
+      [
+        0,
+        0.0505
+      ],
+      [
+        55023,
+        0.0915
+      ],
+      [
+        110049,
+        0.1116
+      ],
+      [
+        150000,
+        0.1216
+      ],
+      [
+        220000,
+        0.1316
+      ]
+    ],
+    "employment": 1540,
+    "provincialBpa": 13261,
+    "reduction": 306,
+    "surtax": [
+      [
+        5940,
+        0.2
+      ],
+      [
+        7603,
+        0.36
+      ]
+    ],
+    "health": [
+      [
+        20000,
+        0.06,
+        300
+      ],
+      [
+        36000,
+        0.06,
+        450
+      ],
+      [
+        48000,
+        0.25,
+        600
+      ],
+      [
+        72000,
+        0.25,
+        750
+      ],
+      [
+        200000,
+        0.25,
+        900
+      ]
+    ],
+    "bpaMax": 16879,
+    "bpaMin": 15214,
+    "exemption": 3500,
+    "base": 0.0475,
+    "first": 0.01,
+    "second": 0.04,
+    "eiLimit": 70800,
+    "eiRate": 0.0164
+  }
+]

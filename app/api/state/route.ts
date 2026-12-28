@@ -1,3 +1,5 @@
+import { snapshot } from "@/lib/financial-store";
+import { getDb } from "@/lib/db";
 import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth";
 import { hasValidOrigin } from "@/lib/csrf";
@@ -25,6 +27,7 @@ export async function GET() {
 
     return NextResponse.json({
       state,
+      financial: snapshot(getDb()),
       activePlan,
     });
   } catch (error) {

@@ -404,7 +404,7 @@ const buildPlanStateFromCopyInput = (userId: number, input: unknown): BudgetStat
     nextState.yearlySalary = source.yearlySalary;
     nextState.bonusType = source.bonusType;
     nextState.bonusValue = source.bonusValue;
-    nextState.rrspIncome2025 = source.rrspIncome2025;
+    nextState.rrspIncomeByYear = source.rrspIncomeByYear;
   }
 
   if (copy.expenses) {
@@ -421,6 +421,11 @@ const buildPlanStateFromCopyInput = (userId: number, input: unknown): BudgetStat
   if (copy.investments) {
     const source = getSourceState(copy.investments.planId);
     for (const field of copy.investments.fields) {
+      if (field !== "emergencyFund") {
+        for (const [year, rooms] of Object.entries(source.roomByYear)) {
+          if (rooms[field] !== undefined) (nextState.roomByYear[year] ??= {})[field] = rooms[field];
+        }
+      }
       nextState.investments[field] = source.investments[field];
       nextState.frequencies.investments[field] = source.frequencies.investments[field];
     }
@@ -697,6 +702,12 @@ export const loadPlanState = (planId: number): BudgetState => {
 export const savePlanState = (planId: number, stateInput: unknown) => {
   const db = getDb();
   const state = sanitizeBudgetState(stateInput);
+  // Tabs opened before an upgrade still send the old shape.
+  if (stateInput && typeof stateInput === "object" && !("rrspIncomeByYear" in stateInput)) {
+    const existing = loadPlanState(planId);
+    state.rrspIncomeByYear = { ...existing.rrspIncomeByYear, ...state.rrspIncomeByYear };
+    if (!("roomByYear" in stateInput)) state.roomByYear = existing.roomByYear;
+  }
   const now = new Date().toISOString();
 
   db.prepare(

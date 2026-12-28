@@ -1,8 +1,9 @@
+import { ontarioDate, type FinancialSnapshot } from "@/lib/financial";
 import { useEffect, useRef, useState } from "react";
 import { saveQueue } from "@/lib/editor";
 import type { BudgetState } from "@/lib/types";
 
-type Data = { activePlan: { id: number; name: string }; state: BudgetState };
+type Data = { financial: FinancialSnapshot; activePlan: { id: number; name: string }; state: BudgetState };
 type Status = "idle" | "saving" | "saved" | "error" | "conflict" | "expired";
 async function save({ activePlan, state }: Data) {
   const response = await fetch("/api/state", {
@@ -54,10 +55,19 @@ export function useBudget() {
       }
     }
     void refresh();
+    // Keep an open dashboard current across Toronto midnight without discarding edits.
+    let day = ontarioDate();
+    const timer = setInterval(() => {
+      if (!document.hidden && day !== ontarioDate() && !editingRef.current && !queue.dirty()) {
+        day = ontarioDate();
+        void refresh();
+      }
+    }, 60000);
     window.addEventListener("pageshow", restore);
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("beforeunload", leaving);
     return () => {
+      clearInterval(timer);
       live = false;
       window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", resume);
