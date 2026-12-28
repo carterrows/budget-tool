@@ -27,7 +27,8 @@ export type BudgetState = {
   yearlySalary: number;
   bonusType: BonusType;
   bonusValue: number;
-  rrspIncome2025: number;
+  rrspIncomeByYear: Record<string, number>;
+  roomByYear: Record<string, Partial<Record<"tfsa" | "fhsa" | "rrsp", number>>>;
   expenses: ExpenseItem[];
   investments: InvestmentState;
   frequencies: BudgetFrequencies;
